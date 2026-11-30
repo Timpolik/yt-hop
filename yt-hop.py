@@ -12,7 +12,7 @@ from typing import Any
 
 _ = readline  # mark side-effect import as used
 
-BASE_DIR = os.path.expanduser("~/Μουσική/clipgrab")
+BASE_DIR = os.path.expanduser("~/Μουσική/Yt-Hop")
 CHUNK_SIZE = 10 << 20  # 10 MiB, matching yt-dlp's YouTube DASH chunk size
 YT_DLP_CMD = [
     "yt-dlp",

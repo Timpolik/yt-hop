@@ -61,7 +61,7 @@ After each track downloads, you will be prompted for **Song title**, **Artist**,
 
 Output directory and chunk size are configured at the top of `yt-hop.py`:
 
-- `BASE_DIR` — Default output root (`~/Μουσική/clipgrab`). Files are saved to `<BASE_DIR>/<Artist>/<Title>.mp3`.
+- `BASE_DIR` — Default output root (`~/Μουσική/Yt-Hop`). Files are saved to `<BASE_DIR>/<Artist>/<Title>.mp3`.
 - `CHUNK_SIZE` — HTTP `Range` chunk size (`10 MiB`, matching `yt-dlp`).
 - `YT_DLP_CMD` — Base `yt-dlp` command and flags (`--js-runtimes node`, `--remote-components ejs:github`).
 
