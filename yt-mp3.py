@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+from typing import Any
 
 _ = readline  # mark side-effect import as used
 
@@ -63,26 +64,43 @@ def build_candidates(primary_url: str) -> list[str]:
     return candidates
 
 
+def fetch_track_info(video_url: str) -> dict[str, Any] | None:
+    attempts = [
+        [*YT_DLP_CMD, "--extractor-args", "youtube:player_client=visionos"],
+        YT_DLP_CMD,
+    ]
+    for idx, base_cmd in enumerate(attempts):
+        try:
+            raw = subprocess.check_output(
+                [
+                    *base_cmd,
+                    "-f", "ba[protocol=https]",
+                    "-j",
+                    "--no-playlist",
+                    video_url,
+                ],
+                text=True,
+            )
+            info = json.loads(raw)
+            if info.get("url"):
+                return info
+        except subprocess.CalledProcessError:
+            if idx == 0:
+                print(
+                    "visionos client failed, retrying with default clients...",
+                    file=sys.stderr,
+                )
+    return None
+
+
 def download_track(
     video_url: str, sticky_artist: str = "", sticky_album: str = ""
 ) -> tuple[str, str]:
     print(f"\nFetching info for: {video_url}")
-    try:
-        raw = subprocess.check_output(
-            [
-                *YT_DLP_CMD,
-                "-f", "ba[protocol=https]",
-                "-j",
-                "--no-playlist",
-                video_url,
-            ],
-            text=True,
-        )
-    except subprocess.CalledProcessError:
+    info = fetch_track_info(video_url)
+    if not info:
         print(f"Skipping unavailable track: {video_url}", file=sys.stderr)
         return sticky_artist, sticky_album
-
-    info = json.loads(raw)
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_audio = os.path.join(tmpdir, "audio")
