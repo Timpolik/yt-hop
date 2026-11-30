@@ -90,7 +90,7 @@ def download_track(
             host = urllib.parse.urlsplit(url).hostname
             print(f"Trying {host}...")
             res = subprocess.run(
-                ["curl", "-4", "-fL", "--connect-timeout", "6", "-o", tmp_audio, url],
+                ["curl", "-4", "-fL", "--connect-timeout", "2", "-o", tmp_audio, url],
                 check=False,
             )
             if res.returncode == 0:
