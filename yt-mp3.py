@@ -64,7 +64,14 @@ def download_track(
     print(f"\nFetching info for: {video_url}")
     try:
         raw = subprocess.check_output(
-            ["yt-dlp", "-f", "ba[protocol=https]", "-j", "--no-playlist", video_url],
+            [
+                "yt-dlp",
+                "--js-runtimes", "node",
+                "-f", "ba[protocol=https]",
+                "-j",
+                "--no-playlist",
+                video_url,
+            ],
             text=True,
         )
     except subprocess.CalledProcessError:
@@ -133,7 +140,13 @@ def main() -> None:
     input_url = sys.argv[1]
     if "/playlist" in input_url:
         ids = subprocess.check_output(
-            ["yt-dlp", "--flat-playlist", "--print", "id", input_url],
+            [
+                "yt-dlp",
+                "--js-runtimes", "node",
+                "--flat-playlist",
+                "--print", "id",
+                input_url,
+            ],
             text=True,
         ).splitlines()
         host = (
