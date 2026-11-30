@@ -3,6 +3,7 @@ import json
 import os
 import re
 import readline  # enables arrow keys and normal editing in prompts
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ from typing import Any
 _ = readline  # mark side-effect import as used
 
 BASE_DIR = os.path.expanduser("~/Μουσική/clipgrab")
+CHUNK_SIZE = 10 << 20  # 10 MiB, matching yt-dlp's YouTube DASH chunk size
 YT_DLP_CMD = [
     "yt-dlp",
     "--js-runtimes", "node",
@@ -93,6 +95,88 @@ def fetch_track_info(video_url: str) -> dict[str, Any] | None:
     return None
 
 
+def parse_content_range(hdr_path: str) -> tuple[int, int, int | None] | None:
+    if not os.path.exists(hdr_path):
+        return None
+    with open(hdr_path, encoding="latin-1") as f:
+        text = f.read()
+    matches = re.findall(
+        r"(?im)^content-range:\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", text
+    )
+    if not matches:
+        return None
+    start_s, end_s, total_s = matches[-1]
+    total = None if total_s == "*" else int(total_s)
+    return int(start_s), int(end_s), total
+
+
+def download_chunked(
+    url: str, dest: str, headers: dict[str, str], tmpdir: str
+) -> bool:
+    header_args: list[str] = []
+    for k, v in headers.items():
+        if k.lower() not in {"range", "accept-encoding"}:
+            header_args += ["-H", f"{k}: {v}"]
+
+    chunk_path = os.path.join(tmpdir, "chunk")
+    hdr_path = os.path.join(tmpdir, "headers")
+    if os.path.exists(dest):
+        os.remove(dest)
+
+    start = 0
+    with open(dest, "wb") as out_f:
+        while True:
+            if os.path.exists(hdr_path):
+                os.remove(hdr_path)
+            end = start + CHUNK_SIZE - 1
+            res = subprocess.run(
+                [
+                    "curl", "-4", "-fL",
+                    "--connect-timeout", "2",
+                    "-r", f"{start}-{end}",
+                    *header_args,
+                    "-D", hdr_path,
+                    "-o", chunk_path,
+                    url,
+                ],
+                check=False,
+            )
+            if res.returncode != 0:
+                break
+
+            chunk_len = os.path.getsize(chunk_path)
+            if chunk_len == 0:
+                if start > 0:
+                    return True
+                break
+
+            with open(chunk_path, "rb") as chunk_f:
+                shutil.copyfileobj(chunk_f, out_f)
+
+            content_range = parse_content_range(hdr_path)
+            if content_range is None:
+                # Server ignored Range and returned the full body (HTTP 200)
+                if start == 0:
+                    return True
+                break
+
+            cr_start, cr_end, total = content_range
+            if cr_start != start:
+                break
+            if total is not None:
+                if cr_end + 1 >= total:
+                    return True
+                start = cr_end + 1
+            else:
+                if chunk_len < CHUNK_SIZE:
+                    return True
+                start += chunk_len
+
+    if os.path.exists(dest):
+        os.remove(dest)
+    return False
+
+
 def download_track(
     video_url: str, sticky_artist: str = "", sticky_album: str = ""
 ) -> tuple[str, str]:
@@ -102,16 +186,14 @@ def download_track(
         print(f"Skipping unavailable track: {video_url}", file=sys.stderr)
         return sticky_artist, sticky_album
 
+    headers: dict[str, str] = info.get("http_headers") or {}
+
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_audio = os.path.join(tmpdir, "audio")
         for url in build_candidates(info["url"]):
             host = urllib.parse.urlsplit(url).hostname
             print(f"Trying {host}...")
-            res = subprocess.run(
-                ["curl", "-4", "-fL", "--connect-timeout", "2", "-o", tmp_audio, url],
-                check=False,
-            )
-            if res.returncode == 0:
+            if download_chunked(url, tmp_audio, headers, tmpdir):
                 break
         else:
             print(f"ERROR: All hosts failed for {video_url}", file=sys.stderr)
