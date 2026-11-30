@@ -8,6 +8,8 @@ import sys
 import tempfile
 import urllib.parse
 
+_ = readline  # mark side-effect import as used
+
 BASE_DIR = os.path.expanduser("~/Μουσική/clipgrab")
 
 
@@ -31,13 +33,17 @@ def build_candidates(primary_url: str) -> list[str]:
     fvip = qs.get("fvip", [""])[0]
 
     candidates = [primary_url]
-    cur = next((h for h in mn if h and h in u.hostname), None)
-    alt = next((h for h in mn if h and h not in u.hostname), None)
+    hostname = u.hostname
+    if not hostname:
+        return candidates
+
+    cur = next((h for h in mn if h and h in hostname), None)
+    alt = next((h for h in mn if h and h not in hostname), None)
     if cur and alt:
         alt_query = f"{u.query}&fallback_count=1"
         if fvip:
             alt_host = re.sub(
-                r"^rr\d+---", f"rr{fvip}---", u.hostname.replace(cur, alt, 1)
+                r"^rr\d+---", f"rr{fvip}---", hostname.replace(cur, alt, 1)
             )
             candidates.append(
                 urllib.parse.urlunsplit(
@@ -45,7 +51,7 @@ def build_candidates(primary_url: str) -> list[str]:
                 )
             )
         same_rr = urllib.parse.urlunsplit(
-            (u.scheme, u.hostname.replace(cur, alt, 1), u.path, alt_query, u.fragment)
+            (u.scheme, hostname.replace(cur, alt, 1), u.path, alt_query, u.fragment)
         )
         if same_rr not in candidates:
             candidates.append(same_rr)
@@ -73,7 +79,8 @@ def download_track(
             host = urllib.parse.urlsplit(url).hostname
             print(f"Trying {host}...")
             res = subprocess.run(
-                ["curl", "-4", "-fL", "--connect-timeout", "6", "-o", tmp_audio, url]
+                ["curl", "-4", "-fL", "--connect-timeout", "6", "-o", tmp_audio, url],
+                check=False,
             )
             if res.returncode == 0:
                 break
