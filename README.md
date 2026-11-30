@@ -1,4 +1,4 @@
-# yt-mp3
+# yt-hop
 
 A lightweight command-line YouTube and YouTube Music to MP3 downloader with automatic YouTube CDN failover, full-speed chunked downloads, and interactive ID3 metadata tagging.
 
@@ -6,7 +6,7 @@ A lightweight command-line YouTube and YouTube Music to MP3 downloader with auto
 
 `yt-dlp` does not natively fail over to YouTube's backup CDN hosts when the primary `googlevideo.com` edge/ISP cache node is unreachable or times out.
 
-`yt-mp3.py` solves this by using `yt-dlp` only for metadata and stream extraction, then deriving backup CDN URLs from the stream's `mn` and `fvip` query parameters and downloading the audio with `curl` over IPv4 using a 2-second connect timeout and automatic host failover.
+`yt-hop.py` solves this by using `yt-dlp` only for metadata and stream extraction, then deriving backup CDN URLs from the stream's `mn` and `fvip` query parameters and downloading the audio with `curl` over IPv4 using a 2-second connect timeout and automatic host failover.
 
 ## Features
 
@@ -30,23 +30,23 @@ A lightweight command-line YouTube and YouTube Music to MP3 downloader with auto
 
 1. Ensure the script is executable:
    ```bash
-   chmod +x yt-mp3.py
+   chmod +x yt-hop.py
    ```
-2. *(Optional)* Symlink it into `~/.local/bin` (make sure `~/.local/bin` is in your `PATH`) to run it from anywhere as `yt-mp3`:
+2. *(Optional)* Symlink it into `~/.local/bin` (make sure `~/.local/bin` is in your `PATH`) to run it from anywhere as `yt-hop`:
    ```bash
-   ln -s "/path/to/yt-mp3/yt-mp3.py" ~/.local/bin/yt-mp3
+   ln -s "/path/to/yt-hop/yt-hop.py" ~/.local/bin/yt-hop
    ```
 
 ## Usage
 
 Download a single track:
 ```bash
-yt-mp3 "https://www.youtube.com/watch?v=VIDEO_ID"
+yt-hop "https://www.youtube.com/watch?v=VIDEO_ID"
 ```
 
 Download a playlist (YouTube or YouTube Music):
 ```bash
-yt-mp3 "https://music.youtube.com/playlist?list=PLAYLIST_ID"
+yt-hop "https://music.youtube.com/playlist?list=PLAYLIST_ID"
 ```
 
 ### Interactive Metadata Prompts
@@ -59,7 +59,7 @@ After each track downloads, you will be prompted for **Song title**, **Artist**,
 
 ## Configuration
 
-Output directory and chunk size are configured at the top of `yt-mp3.py`:
+Output directory and chunk size are configured at the top of `yt-hop.py`:
 
 - `BASE_DIR` — Default output root (`~/Μουσική/clipgrab`). Files are saved to `<BASE_DIR>/<Artist>/<Title>.mp3`.
 - `CHUNK_SIZE` — HTTP `Range` chunk size (`10 MiB`, matching `yt-dlp`).
