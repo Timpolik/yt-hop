@@ -11,6 +11,11 @@ import urllib.parse
 _ = readline  # mark side-effect import as used
 
 BASE_DIR = os.path.expanduser("~/Μουσική/clipgrab")
+YT_DLP_CMD = [
+    "yt-dlp",
+    "--js-runtimes", "node",
+    "--remote-components", "ejs:github",
+]
 
 
 def sanitize(name: str, fallback: str) -> str:
@@ -65,8 +70,7 @@ def download_track(
     try:
         raw = subprocess.check_output(
             [
-                "yt-dlp",
-                "--js-runtimes", "node",
+                *YT_DLP_CMD,
                 "-f", "ba[protocol=https]",
                 "-j",
                 "--no-playlist",
@@ -141,8 +145,7 @@ def main() -> None:
     if "/playlist" in input_url:
         ids = subprocess.check_output(
             [
-                "yt-dlp",
-                "--js-runtimes", "node",
+                *YT_DLP_CMD,
                 "--flat-playlist",
                 "--print", "id",
                 input_url,
