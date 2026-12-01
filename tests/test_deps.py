@@ -17,6 +17,16 @@ from yt_hop.deps import (
 )
 
 
+def _flags_with_safe_path(safe_path: bool) -> SimpleNamespace:
+    attrs = {
+        name: getattr(sys.flags, name)
+        for name in dir(sys.flags)
+        if not name.startswith("_") and not callable(getattr(sys.flags, name))
+    }
+    attrs["safe_path"] = safe_path
+    return SimpleNamespace(**attrs)
+
+
 class ResolveYtDlpTests(unittest.TestCase):
     def test_prefers_active_python_module_when_installed(self) -> None:
         spec = SimpleNamespace(origin="/venv/site-packages/yt_dlp/__init__.py")
@@ -62,7 +72,7 @@ class ResolveYtDlpTests(unittest.TestCase):
                 importlib.invalidate_caches()
                 with (
                     patch.object(sys, "path", [tmpdir]),
-                    patch.object(sys, "flags", SimpleNamespace(safe_path=False)),
+                    patch.object(sys, "flags", _flags_with_safe_path(False)),
                     patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
                 ):
                     self.assertIsNone(_find_safe_spec("yt_dlp"))
@@ -82,7 +92,7 @@ class ResolveYtDlpTests(unittest.TestCase):
             importlib.invalidate_caches()
             with (
                 patch.object(sys, "path", [cwd_dir, site_dir]),
-                patch.object(sys, "flags", SimpleNamespace(safe_path=False)),
+                patch.object(sys, "flags", _flags_with_safe_path(False)),
                 patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
             ):
                 spec = _find_safe_spec("yt_dlp")
