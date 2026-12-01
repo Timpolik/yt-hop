@@ -1,8 +1,9 @@
+import argparse
 from collections.abc import Sequence
-import os
 import subprocess
 import sys
 
+from yt_hop import __version__
 from yt_hop.deps import (
     DOWNLOAD_TOOLS,
     MissingDependenciesError,
@@ -11,13 +12,53 @@ from yt_hop.deps import (
 )
 from yt_hop.downloader import download_track
 
+_EPILOG = """\
+examples:
+  yt-hop "https://www.youtube.com/watch?v=VIDEO_ID"
+  yt-hop "https://music.youtube.com/playlist?list=PLAYLIST_ID"
+
+interactive metadata prompts:
+  Press Enter to keep the [default] value, or enter "-" to clear a field.
+  Artist and Album carry over across playlist tracks.
+
+exit codes:
+  0    Success (or --help / --version)
+  1    Missing required external tools or fatal runtime error
+  2    Invalid CLI arguments
+  130  Cancelled by user (Ctrl+C)"""
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="yt-hop",
+        description=(
+            "Download audio from YouTube and YouTube Music with automatic CDN "
+            "failover, full-speed chunked downloads, native M4A stream copy, "
+            "and interactive metadata tagging."
+        ),
+        epilog=_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "url",
+        metavar="URL",
+        help="YouTube or YouTube Music video or playlist URL to download",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
+    return parser
+
 
 def main(argv: Sequence[str] | None = None) -> int:
     try:
-        args = list(sys.argv[1:] if argv is None else argv)
-        if not args:
-            print(f"Usage: {os.path.basename(sys.argv[0])} <youtube-video-or-playlist-url>")
-            return 1
+        try:
+            args = build_parser().parse_args(argv)
+        except SystemExit as exc:
+            return exc.code if isinstance(exc.code, int) else 0
 
         try:
             deps = check_dependencies(DOWNLOAD_TOOLS)
@@ -26,7 +67,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
 
         yt_dlp_cmd = build_yt_dlp_cmd(deps.yt_dlp, deps.js_runtime)
-        input_url = args[0]
+        input_url = args.url
         if "/playlist" in input_url:
             try:
                 ids = subprocess.check_output(

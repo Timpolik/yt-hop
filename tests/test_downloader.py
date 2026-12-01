@@ -1,0 +1,117 @@
+import contextlib
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from yt_hop import downloader
+
+
+class DownloaderHelperTests(unittest.TestCase):
+    def test_sanitize_replaces_invalid_chars_and_uses_fallback(self) -> None:
+        self.assertEqual(downloader.sanitize('  A/B:C*?"<>|  ', "Fallback"), "A_B_C______")
+        self.assertEqual(downloader.sanitize("...", "Fallback"), "Fallback")
+        self.assertEqual(downloader.sanitize("   ", "Fallback"), "Fallback")
+
+    def test_prompt_field_keeps_default_clears_on_dash_and_accepts_input(self) -> None:
+        with patch("builtins.input", return_value=""):
+            self.assertEqual(downloader.prompt_field("Title", "Default"), "Default")
+        with patch("builtins.input", return_value="-"):
+            self.assertEqual(downloader.prompt_field("Title", "Default"), "")
+        with patch("builtins.input", return_value="Custom"):
+            self.assertEqual(downloader.prompt_field("Title", "Default"), "Custom")
+
+    def test_build_candidates_derives_fvip_and_same_rr_backups(self) -> None:
+        primary = (
+            "https://rr3---sn-aaa.googlevideo.com/videoplayback"
+            "?expire=123&mn=sn-aaa,sn-bbb&fvip=5"
+        )
+        candidates = downloader.build_candidates(primary)
+        self.assertEqual(len(candidates), 3)
+        self.assertEqual(candidates[0], primary)
+        self.assertIn("rr5---sn-bbb.googlevideo.com", candidates[1])
+        self.assertIn("fallback_count=1", candidates[1])
+        self.assertIn("rr3---sn-bbb.googlevideo.com", candidates[2])
+        self.assertIn("fallback_count=1", candidates[2])
+
+    def test_parse_content_range_handles_last_header_and_unknown_total(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hdr = os.path.join(tmpdir, "headers")
+            with open(hdr, "w", encoding="latin-1") as f:
+                f.write("HTTP/1.1 302 Found\r\n\r\n")
+                f.write("HTTP/1.1 206 Partial Content\r\n")
+                f.write("Content-Range: bytes 0-99/250\r\n")
+            self.assertEqual(downloader.parse_content_range(hdr), (0, 99, 250))
+
+            with open(hdr, "w", encoding="latin-1") as f:
+                f.write("content-range: bytes 100-199/*\r\n")
+            self.assertEqual(downloader.parse_content_range(hdr), (100, 199, None))
+
+            with open(hdr, "w", encoding="latin-1") as f:
+                f.write("HTTP/1.1 200 OK\r\nContent-Length: 50\r\n")
+            self.assertIsNone(downloader.parse_content_range(hdr))
+
+    def test_is_aac_stream(self) -> None:
+        self.assertTrue(downloader.is_aac_stream({"acodec": "mp4a.40.2"}))
+        self.assertTrue(downloader.is_aac_stream({"acodec": "aac"}))
+        self.assertFalse(downloader.is_aac_stream({"acodec": "opus"}))
+        self.assertFalse(downloader.is_aac_stream({}))
+
+    def test_build_ffmpeg_cmd_copy_and_transcode_modes(self) -> None:
+        copy_cmd = downloader.build_ffmpeg_cmd(
+            "/tmp/in",
+            "/tmp/out.m4a",
+            copy_stream=True,
+            title="Song",
+            artist="Artist",
+            album="Album",
+        )
+        self.assertIn("-c:a", copy_cmd)
+        self.assertEqual(copy_cmd[copy_cmd.index("-c:a") + 1], "copy")
+        self.assertIn("+faststart", copy_cmd)
+        self.assertIn("title=Song", copy_cmd)
+        self.assertIn("artist=Artist", copy_cmd)
+        self.assertIn("album=Album", copy_cmd)
+
+        transcode_cmd = downloader.build_ffmpeg_cmd(
+            "/tmp/in",
+            "/tmp/out.m4a",
+            copy_stream=False,
+        )
+        self.assertEqual(transcode_cmd[transcode_cmd.index("-c:a") + 1], "aac")
+        self.assertIn("128k", transcode_cmd)
+        self.assertIn("+faststart", transcode_cmd)
+        self.assertNotIn("-metadata", transcode_cmd)
+
+    def test_fetch_track_info_tries_visionos_then_falls_back(self) -> None:
+        yt_dlp_cmd = ["/usr/bin/yt-dlp", "--js-runtimes", "deno", "--remote-components", "ejs:github"]
+        payload = json.dumps({"url": "https://rr1---sn-aaa.googlevideo.com/v", "acodec": "mp4a.40.2"})
+        stderr = io.StringIO()
+        with (
+            patch(
+                "yt_hop.downloader.subprocess.check_output",
+                side_effect=[subprocess.CalledProcessError(1, "yt-dlp"), payload],
+            ) as mock_co,
+            contextlib.redirect_stderr(stderr),
+        ):
+            info = downloader.fetch_track_info(
+                "https://www.youtube.com/watch?v=abc",
+                yt_dlp_cmd=yt_dlp_cmd,
+            )
+
+        self.assertIsNotNone(info)
+        self.assertEqual(info["url"], "https://rr1---sn-aaa.googlevideo.com/v")
+        self.assertEqual(mock_co.call_count, 2)
+        first_cmd = mock_co.call_args_list[0].args[0]
+        second_cmd = mock_co.call_args_list[1].args[0]
+        self.assertIn("youtube:player_client=visionos", first_cmd)
+        self.assertNotIn("youtube:player_client=visionos", second_cmd)
+        self.assertIn("deno", second_cmd)
+        self.assertIn("visionos client failed", stderr.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
