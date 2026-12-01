@@ -76,7 +76,7 @@ def fetch_track_info(video_url: str) -> dict[str, Any] | None:
             raw = subprocess.check_output(
                 [
                     *base_cmd,
-                    "-f", "ba[protocol=https]",
+                    "-f", "ba[ext=m4a][acodec^=mp4a][protocol=https]/ba[protocol=https]",
                     "-j",
                     "--no-playlist",
                     video_url,
@@ -177,6 +177,39 @@ def download_chunked(
     return False
 
 
+def is_aac_stream(info: dict[str, Any]) -> bool:
+    acodec = (info.get("acodec") or "").lower()
+    return acodec.startswith("mp4a") or acodec == "aac"
+
+
+def build_ffmpeg_cmd(
+    src: str,
+    dest: str,
+    *,
+    copy_stream: bool,
+    title: str = "",
+    artist: str = "",
+    album: str = "",
+) -> list[str]:
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
+        "-i", src, "-vn",
+    ]
+    if copy_stream:
+        cmd += ["-c:a", "copy"]
+    else:
+        cmd += ["-c:a", "aac", "-b:a", "128k"]
+    cmd += ["-movflags", "+faststart"]
+    if title:
+        cmd += ["-metadata", f"title={title}"]
+    if artist:
+        cmd += ["-metadata", f"artist={artist}"]
+    if album:
+        cmd += ["-metadata", f"album={album}"]
+    cmd.append(dest)
+    return cmd
+
+
 def download_track(
     video_url: str, sticky_artist: str = "", sticky_album: str = ""
 ) -> tuple[str, str]:
@@ -187,6 +220,12 @@ def download_track(
         return sticky_artist, sticky_album
 
     headers: dict[str, str] = info.get("http_headers") or {}
+    copy_stream = is_aac_stream(info)
+    acodec = info.get("acodec") or "unknown"
+    abr = info.get("abr")
+    abr_str = f" (~{round(abr)} kbps)" if abr else ""
+    mode = "copying stream" if copy_stream else "transcoding to AAC 128k"
+    print(f"Audio: {acodec}{abr_str} ({mode})")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_audio = os.path.join(tmpdir, "audio")
@@ -216,23 +255,19 @@ def download_track(
         file_title = sanitize(title, "Unknown Title")
         target_dir = os.path.join(BASE_DIR, folder_artist)
         os.makedirs(target_dir, exist_ok=True)
-        out_mp3 = os.path.join(target_dir, f"{file_title}.mp3")
+        out_m4a = os.path.join(target_dir, f"{file_title}.m4a")
 
-        cmd = [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
-            "-i", tmp_audio, "-vn",
-            "-c:a", "libmp3lame", "-q:a", "2", "-id3v2_version", "3",
-        ]
-        if title:
-            cmd += ["-metadata", f"title={title}"]
-        if artist:
-            cmd += ["-metadata", f"artist={artist}"]
-        if album:
-            cmd += ["-metadata", f"album={album}"]
-        cmd.append(out_mp3)
+        cmd = build_ffmpeg_cmd(
+            tmp_audio,
+            out_m4a,
+            copy_stream=copy_stream,
+            title=title,
+            artist=artist,
+            album=album,
+        )
 
         subprocess.run(cmd, check=True)
-        print(f"Saved: {out_mp3}")
+        print(f"Saved: {out_m4a}")
         return artist, album
 
 
