@@ -85,9 +85,9 @@ def fetch_track_info(
                 text=True,
             )
             info = json.loads(raw)
-            if info.get("url"):
+            if isinstance(info, dict) and info.get("url"):
                 return info
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, json.JSONDecodeError):
             if idx == 0:
                 print(
                     "visionos client failed, retrying with default clients...",

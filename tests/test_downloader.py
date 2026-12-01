@@ -114,6 +114,43 @@ class DownloaderHelperTests(unittest.TestCase):
         self.assertEqual(second_cmd[-2:], ["--", "https://www.youtube.com/watch?v=abc"])
         self.assertIn("visionos client failed", stderr.getvalue())
 
+    def test_fetch_track_info_handles_invalid_and_multiline_json(self) -> None:
+        yt_dlp_cmd = ["/usr/bin/yt-dlp"]
+        payload = json.dumps({"url": "https://rr1---sn-aaa.googlevideo.com/v", "acodec": "mp4a.40.2"})
+        stderr = io.StringIO()
+        with (
+            patch(
+                "yt_hop.downloader.subprocess.check_output",
+                side_effect=["", payload],
+            ) as mock_co,
+            contextlib.redirect_stderr(stderr),
+        ):
+            info = downloader.fetch_track_info(
+                "https://www.youtube.com/watch?v=abc",
+                yt_dlp_cmd=yt_dlp_cmd,
+            )
+
+        self.assertIsNotNone(info)
+        self.assertEqual(info["url"], "https://rr1---sn-aaa.googlevideo.com/v")
+        self.assertEqual(mock_co.call_count, 2)
+        self.assertIn("visionos client failed", stderr.getvalue())
+
+        stderr = io.StringIO()
+        multiline = '{"url": "https://a"}\n{"url": "https://b"}\n'
+        with (
+            patch(
+                "yt_hop.downloader.subprocess.check_output",
+                side_effect=[multiline, multiline],
+            ),
+            contextlib.redirect_stderr(stderr),
+        ):
+            self.assertIsNone(
+                downloader.fetch_track_info(
+                    "https://music.youtube.com/browse/MPREb_123",
+                    yt_dlp_cmd=yt_dlp_cmd,
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
