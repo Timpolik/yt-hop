@@ -1,0 +1,133 @@
+import sys
+import unittest
+from unittest.mock import patch
+
+from yt_hop.deps import (
+    DOWNLOAD_TOOLS,
+    MissingDependenciesError,
+    build_yt_dlp_cmd,
+    check_dependencies,
+    resolve_js_runtime,
+    resolve_yt_dlp,
+)
+
+
+class ResolveYtDlpTests(unittest.TestCase):
+    def test_prefers_active_python_module_when_installed(self) -> None:
+        with (
+            patch("yt_hop.deps.importlib.util.find_spec", return_value=object()),
+            patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
+        ):
+            self.assertEqual(resolve_yt_dlp(), [sys.executable, "-m", "yt_dlp"])
+
+    def test_falls_back_to_path_when_module_absent(self) -> None:
+        with (
+            patch("yt_hop.deps.importlib.util.find_spec", return_value=None),
+            patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
+        ):
+            self.assertEqual(resolve_yt_dlp(), ["/usr/bin/yt-dlp"])
+
+    def test_returns_none_when_neither_module_nor_path_exists(self) -> None:
+        with (
+            patch("yt_hop.deps.importlib.util.find_spec", return_value=None),
+            patch("yt_hop.deps.shutil.which", return_value=None),
+        ):
+            self.assertIsNone(resolve_yt_dlp())
+
+
+class ResolveJsRuntimeTests(unittest.TestCase):
+    def test_prefers_deno_over_node(self) -> None:
+        available = {"deno": "/usr/bin/deno", "node": "/usr/bin/node"}
+        with patch("yt_hop.deps.shutil.which", side_effect=available.get):
+            self.assertEqual(resolve_js_runtime(), "deno")
+
+    def test_falls_back_to_node_when_deno_absent(self) -> None:
+        available = {"node": "/usr/bin/node"}
+        with patch("yt_hop.deps.shutil.which", side_effect=available.get):
+            self.assertEqual(resolve_js_runtime(), "node")
+
+    def test_returns_none_when_no_js_runtime_installed(self) -> None:
+        with patch("yt_hop.deps.shutil.which", return_value=None):
+            self.assertIsNone(resolve_js_runtime())
+
+
+class BuildYtDlpCmdTests(unittest.TestCase):
+    def test_builds_command_with_explicit_prefix_and_runtime(self) -> None:
+        cmd = build_yt_dlp_cmd(["/venv/bin/python", "-m", "yt_dlp"], "deno")
+        self.assertEqual(
+            cmd,
+            [
+                "/venv/bin/python",
+                "-m",
+                "yt_dlp",
+                "--js-runtimes",
+                "deno",
+                "--remote-components",
+                "ejs:github",
+            ],
+        )
+
+    def test_builds_command_with_node_runtime(self) -> None:
+        cmd = build_yt_dlp_cmd(["/usr/bin/yt-dlp"], "node")
+        self.assertEqual(
+            cmd,
+            [
+                "/usr/bin/yt-dlp",
+                "--js-runtimes",
+                "node",
+                "--remote-components",
+                "ejs:github",
+            ],
+        )
+
+
+class CheckDependenciesTests(unittest.TestCase):
+    def test_succeeds_when_all_download_tools_present(self) -> None:
+        available = {
+            "curl": "/usr/bin/curl",
+            "ffmpeg": "/usr/bin/ffmpeg",
+            "node": "/usr/bin/node",
+        }
+        with (
+            patch("yt_hop.deps.importlib.util.find_spec", return_value=object()),
+            patch("yt_hop.deps.shutil.which", side_effect=available.get),
+        ):
+            deps = check_dependencies(DOWNLOAD_TOOLS)
+
+        self.assertEqual(deps.yt_dlp, (sys.executable, "-m", "yt_dlp"))
+        self.assertEqual(deps.js_runtime, "node")
+        self.assertEqual(
+            deps.executables,
+            {"curl": "/usr/bin/curl", "ffmpeg": "/usr/bin/ffmpeg"},
+        )
+
+    def test_reports_all_missing_tools_in_one_error(self) -> None:
+        with (
+            patch("yt_hop.deps.importlib.util.find_spec", return_value=None),
+            patch("yt_hop.deps.shutil.which", return_value=None),
+        ):
+            with self.assertRaises(MissingDependenciesError) as ctx:
+                check_dependencies(DOWNLOAD_TOOLS)
+
+        self.assertEqual(ctx.exception.missing, DOWNLOAD_TOOLS)
+        msg = str(ctx.exception)
+        self.assertIn("yt-dlp", msg)
+        self.assertIn("curl", msg)
+        self.assertIn("ffmpeg", msg)
+        self.assertIn("deno or node", msg)
+
+    def test_scoped_check_ignores_unrelated_tools(self) -> None:
+        available = {"ffmpeg": "/usr/bin/ffmpeg"}
+        with (
+            patch("yt_hop.deps.importlib.util.find_spec", return_value=None),
+            patch("yt_hop.deps.shutil.which", side_effect=available.get),
+        ):
+            deps = check_dependencies(("ffmpeg",))
+
+        self.assertIsNone(deps.yt_dlp)
+        self.assertIsNone(deps.js_runtime)
+        self.assertEqual(deps.executables, {"ffmpeg": "/usr/bin/ffmpeg"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 import json
 import os
 import re
@@ -9,15 +10,12 @@ import tempfile
 import urllib.parse
 from typing import Any
 
+from yt_hop.deps import build_yt_dlp_cmd
+
 _ = readline  # mark side-effect import as used
 
 BASE_DIR = os.path.expanduser("~/Μουσική/Yt-Hop")
 CHUNK_SIZE = 10 << 20  # 10 MiB, matching yt-dlp's YouTube DASH chunk size
-YT_DLP_CMD = [
-    "yt-dlp",
-    "--js-runtimes", "node",
-    "--remote-components", "ejs:github",
-]
 
 
 def sanitize(name: str, fallback: str) -> str:
@@ -65,10 +63,13 @@ def build_candidates(primary_url: str) -> list[str]:
     return candidates
 
 
-def fetch_track_info(video_url: str) -> dict[str, Any] | None:
+def fetch_track_info(
+    video_url: str, yt_dlp_cmd: Sequence[str] | None = None
+) -> dict[str, Any] | None:
+    base_yt_dlp = list(yt_dlp_cmd) if yt_dlp_cmd is not None else build_yt_dlp_cmd()
     attempts = [
-        [*YT_DLP_CMD, "--extractor-args", "youtube:player_client=visionos"],
-        YT_DLP_CMD,
+        [*base_yt_dlp, "--extractor-args", "youtube:player_client=visionos"],
+        base_yt_dlp,
     ]
     for idx, base_cmd in enumerate(attempts):
         try:
@@ -210,10 +211,14 @@ def build_ffmpeg_cmd(
 
 
 def download_track(
-    video_url: str, sticky_artist: str = "", sticky_album: str = ""
+    video_url: str,
+    sticky_artist: str = "",
+    sticky_album: str = "",
+    *,
+    yt_dlp_cmd: Sequence[str] | None = None,
 ) -> tuple[str, str]:
     print(f"\nFetching info for: {video_url}")
-    info = fetch_track_info(video_url)
+    info = fetch_track_info(video_url, yt_dlp_cmd=yt_dlp_cmd)
     if not info:
         print(f"Skipping unavailable track: {video_url}", file=sys.stderr)
         return sticky_artist, sticky_album
