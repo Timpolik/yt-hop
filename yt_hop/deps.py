@@ -43,8 +43,9 @@ def format_missing_dependencies(missing: Sequence[str]) -> str:
 
 def resolve_yt_dlp() -> list[str] | None:
     """Prefer yt-dlp from the active Python environment, falling back to PATH."""
-    if importlib.util.find_spec("yt_dlp") is not None:
-        return [sys.executable, "-m", "yt_dlp"]
+    spec = importlib.util.find_spec("yt_dlp")
+    if spec is not None and spec.origin is not None:
+        return [sys.executable, "-P", "-m", "yt_dlp"]
     exe = shutil.which("yt-dlp")
     if exe:
         return [exe]

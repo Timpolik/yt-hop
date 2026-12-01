@@ -94,7 +94,7 @@ class CliRuntimeBehaviorTests(unittest.TestCase):
 
     def test_single_track_dispatches_resolved_yt_dlp_cmd(self) -> None:
         resolved = ResolvedDependencies(
-            yt_dlp=("/venv/bin/python", "-m", "yt_dlp"),
+            yt_dlp=("/venv/bin/python", "-P", "-m", "yt_dlp"),
             js_runtime="deno",
             executables={"curl": "/usr/bin/curl", "ffmpeg": "/usr/bin/ffmpeg"},
         )
@@ -113,6 +113,7 @@ class CliRuntimeBehaviorTests(unittest.TestCase):
             "",
             yt_dlp_cmd=[
                 "/venv/bin/python",
+                "-P",
                 "-m",
                 "yt_dlp",
                 "--js-runtimes",

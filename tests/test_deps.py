@@ -1,4 +1,5 @@
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -14,15 +15,24 @@ from yt_hop.deps import (
 
 class ResolveYtDlpTests(unittest.TestCase):
     def test_prefers_active_python_module_when_installed(self) -> None:
+        spec = SimpleNamespace(origin="/venv/site-packages/yt_dlp/__init__.py")
         with (
-            patch("yt_hop.deps.importlib.util.find_spec", return_value=object()),
+            patch("yt_hop.deps.importlib.util.find_spec", return_value=spec),
             patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
         ):
-            self.assertEqual(resolve_yt_dlp(), [sys.executable, "-m", "yt_dlp"])
+            self.assertEqual(resolve_yt_dlp(), [sys.executable, "-P", "-m", "yt_dlp"])
 
     def test_falls_back_to_path_when_module_absent(self) -> None:
         with (
             patch("yt_hop.deps.importlib.util.find_spec", return_value=None),
+            patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
+        ):
+            self.assertEqual(resolve_yt_dlp(), ["/usr/bin/yt-dlp"])
+
+    def test_ignores_namespace_package_without_origin(self) -> None:
+        namespace_spec = SimpleNamespace(origin=None)
+        with (
+            patch("yt_hop.deps.importlib.util.find_spec", return_value=namespace_spec),
             patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
         ):
             self.assertEqual(resolve_yt_dlp(), ["/usr/bin/yt-dlp"])
@@ -53,11 +63,12 @@ class ResolveJsRuntimeTests(unittest.TestCase):
 
 class BuildYtDlpCmdTests(unittest.TestCase):
     def test_builds_command_with_explicit_prefix_and_runtime(self) -> None:
-        cmd = build_yt_dlp_cmd(["/venv/bin/python", "-m", "yt_dlp"], "deno")
+        cmd = build_yt_dlp_cmd(["/venv/bin/python", "-P", "-m", "yt_dlp"], "deno")
         self.assertEqual(
             cmd,
             [
                 "/venv/bin/python",
+                "-P",
                 "-m",
                 "yt_dlp",
                 "--js-runtimes",
@@ -88,13 +99,14 @@ class CheckDependenciesTests(unittest.TestCase):
             "ffmpeg": "/usr/bin/ffmpeg",
             "node": "/usr/bin/node",
         }
+        spec = SimpleNamespace(origin="/venv/site-packages/yt_dlp/__init__.py")
         with (
-            patch("yt_hop.deps.importlib.util.find_spec", return_value=object()),
+            patch("yt_hop.deps.importlib.util.find_spec", return_value=spec),
             patch("yt_hop.deps.shutil.which", side_effect=available.get),
         ):
             deps = check_dependencies(DOWNLOAD_TOOLS)
 
-        self.assertEqual(deps.yt_dlp, (sys.executable, "-m", "yt_dlp"))
+        self.assertEqual(deps.yt_dlp, (sys.executable, "-P", "-m", "yt_dlp"))
         self.assertEqual(deps.js_runtime, "node")
         self.assertEqual(
             deps.executables,
