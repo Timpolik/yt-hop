@@ -1,4 +1,5 @@
-#!/usr/bin/env python3
+from collections.abc import Sequence
+from dataclasses import dataclass
 import json
 import os
 import re
@@ -10,15 +11,19 @@ import tempfile
 import urllib.parse
 from typing import Any
 
+from yt_hop.deps import build_yt_dlp_cmd
+
 _ = readline  # mark side-effect import as used
 
 BASE_DIR = os.path.expanduser("~/Μουσική/Yt-Hop")
 CHUNK_SIZE = 10 << 20  # 10 MiB, matching yt-dlp's YouTube DASH chunk size
-YT_DLP_CMD = [
-    "yt-dlp",
-    "--js-runtimes", "node",
-    "--remote-components", "ejs:github",
-]
+
+
+@dataclass(frozen=True)
+class TrackResult:
+    artist: str
+    album: str
+    succeeded: bool
 
 
 def sanitize(name: str, fallback: str) -> str:
@@ -66,10 +71,13 @@ def build_candidates(primary_url: str) -> list[str]:
     return candidates
 
 
-def fetch_track_info(video_url: str) -> dict[str, Any] | None:
+def fetch_track_info(
+    video_url: str, yt_dlp_cmd: Sequence[str] | None = None
+) -> dict[str, Any] | None:
+    base_yt_dlp = list(yt_dlp_cmd) if yt_dlp_cmd is not None else build_yt_dlp_cmd()
     attempts = [
-        [*YT_DLP_CMD, "--extractor-args", "youtube:player_client=visionos"],
-        YT_DLP_CMD,
+        [*base_yt_dlp, "--extractor-args", "youtube:player_client=visionos"],
+        base_yt_dlp,
     ]
     for idx, base_cmd in enumerate(attempts):
         try:
@@ -79,14 +87,15 @@ def fetch_track_info(video_url: str) -> dict[str, Any] | None:
                     "-f", "ba[ext=m4a][acodec^=mp4a][protocol=https]/ba[protocol=https]",
                     "-j",
                     "--no-playlist",
+                    "--",
                     video_url,
                 ],
                 text=True,
             )
             info = json.loads(raw)
-            if info.get("url"):
+            if isinstance(info, dict) and info.get("url"):
                 return info
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, json.JSONDecodeError):
             if idx == 0:
                 print(
                     "visionos client failed, retrying with default clients...",
@@ -211,13 +220,17 @@ def build_ffmpeg_cmd(
 
 
 def download_track(
-    video_url: str, sticky_artist: str = "", sticky_album: str = ""
-) -> tuple[str, str]:
+    video_url: str,
+    sticky_artist: str = "",
+    sticky_album: str = "",
+    *,
+    yt_dlp_cmd: Sequence[str] | None = None,
+) -> TrackResult:
     print(f"\nFetching info for: {video_url}")
-    info = fetch_track_info(video_url)
+    info = fetch_track_info(video_url, yt_dlp_cmd=yt_dlp_cmd)
     if not info:
         print(f"Skipping unavailable track: {video_url}", file=sys.stderr)
-        return sticky_artist, sticky_album
+        return TrackResult(sticky_artist, sticky_album, False)
 
     headers: dict[str, str] = info.get("http_headers") or {}
     copy_stream = is_aac_stream(info)
@@ -236,7 +249,7 @@ def download_track(
                 break
         else:
             print(f"ERROR: All hosts failed for {video_url}", file=sys.stderr)
-            return sticky_artist, sticky_album
+            return TrackResult(sticky_artist, sticky_album, False)
 
         default_title = info.get("track") or info.get("title") or "Unknown"
         artists = info.get("artists")
@@ -266,48 +279,10 @@ def download_track(
             album=album,
         )
 
-        subprocess.run(cmd, check=True)
+        try:
+            subprocess.run(cmd, check=True)
+        except subprocess.CalledProcessError:
+            print(f"ERROR: ffmpeg failed for {video_url}", file=sys.stderr)
+            return TrackResult(sticky_artist, sticky_album, False)
         print(f"Saved: {out_m4a}")
-        return artist, album
-
-
-def main() -> None:
-    if len(sys.argv) < 2:
-        print(f"Usage: {os.path.basename(sys.argv[0])} <youtube-video-or-playlist-url>")
-        sys.exit(1)
-
-    input_url = sys.argv[1]
-    if "/playlist" in input_url:
-        ids = subprocess.check_output(
-            [
-                *YT_DLP_CMD,
-                "--flat-playlist",
-                "--print", "id",
-                input_url,
-            ],
-            text=True,
-        ).splitlines()
-        host = (
-            "music.youtube.com"
-            if "music.youtube.com" in input_url
-            else "www.youtube.com"
-        )
-        urls = [f"https://{host}/watch?v={vid.strip()}" for vid in ids if vid.strip()]
-        print(f"Found {len(urls)} tracks in playlist.")
-    else:
-        urls = [input_url]
-
-    sticky_artist = ""
-    sticky_album = ""
-    for idx, url in enumerate(urls, 1):
-        if len(urls) > 1:
-            print(f"\n--- Track {idx}/{len(urls)} ---")
-        sticky_artist, sticky_album = download_track(url, sticky_artist, sticky_album)
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("\nCancelled.")
-        sys.exit(130)
+        return TrackResult(artist, album, True)
