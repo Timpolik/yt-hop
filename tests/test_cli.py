@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from yt_hop import __version__, cli
 from yt_hop.deps import MissingDependenciesError, ResolvedDependencies
+from yt_hop.downloader import TrackResult
 
 
 class CliFlagTests(unittest.TestCase):
@@ -92,6 +93,23 @@ class CliRuntimeBehaviorTests(unittest.TestCase):
         self.assertEqual(rc, 130)
         self.assertIn("Cancelled.", stderr.getvalue())
 
+    def test_eof_error_returns_130_without_traceback(self) -> None:
+        stderr = io.StringIO()
+        resolved = ResolvedDependencies(
+            yt_dlp=("/usr/bin/yt-dlp",),
+            js_runtime="deno",
+            executables={"curl": "/usr/bin/curl", "ffmpeg": "/usr/bin/ffmpeg"},
+        )
+        with (
+            patch("yt_hop.cli.check_dependencies", return_value=resolved),
+            patch("yt_hop.cli.download_track", side_effect=EOFError),
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc = cli.main(["https://www.youtube.com/watch?v=abc123"])
+
+        self.assertEqual(rc, 130)
+        self.assertIn("Cancelled.", stderr.getvalue())
+
     def test_single_track_dispatches_resolved_yt_dlp_cmd(self) -> None:
         resolved = ResolvedDependencies(
             yt_dlp=("/venv/bin/python", "-P", "-m", "yt_dlp"),
@@ -101,7 +119,8 @@ class CliRuntimeBehaviorTests(unittest.TestCase):
         with (
             patch("yt_hop.cli.check_dependencies", return_value=resolved),
             patch(
-                "yt_hop.cli.download_track", return_value=("Artist", "Album")
+                "yt_hop.cli.download_track",
+                return_value=TrackResult("Artist", "Album", True),
             ) as mock_download,
         ):
             rc = cli.main(["https://www.youtube.com/watch?v=abc123"])
@@ -123,6 +142,23 @@ class CliRuntimeBehaviorTests(unittest.TestCase):
             ],
         )
 
+    def test_single_track_failure_returns_1(self) -> None:
+        resolved = ResolvedDependencies(
+            yt_dlp=("/usr/bin/yt-dlp",),
+            js_runtime="node",
+            executables={"curl": "/usr/bin/curl", "ffmpeg": "/usr/bin/ffmpeg"},
+        )
+        with (
+            patch("yt_hop.cli.check_dependencies", return_value=resolved),
+            patch(
+                "yt_hop.cli.download_track",
+                return_value=TrackResult("", "", False),
+            ),
+        ):
+            rc = cli.main(["https://www.youtube.com/watch?v=BAD"])
+
+        self.assertEqual(rc, 1)
+
     def test_playlist_dispatches_tracks_and_carries_sticky_metadata(self) -> None:
         resolved = ResolvedDependencies(
             yt_dlp=("/usr/bin/yt-dlp",),
@@ -142,7 +178,10 @@ class CliRuntimeBehaviorTests(unittest.TestCase):
             patch("yt_hop.cli.subprocess.check_output", return_value="id1\nid2\n") as mock_co,
             patch(
                 "yt_hop.cli.download_track",
-                side_effect=[("Artist A", "Album A"), ("Artist A", "Album A")],
+                side_effect=[
+                    TrackResult("Artist A", "Album A", True),
+                    TrackResult("Artist A", "Album A", True),
+                ],
             ) as mock_download,
             contextlib.redirect_stdout(stdout),
         ):
@@ -173,6 +212,44 @@ class CliRuntimeBehaviorTests(unittest.TestCase):
             mock_download.call_args_list[0].kwargs,
             {"yt_dlp_cmd": expected_cmd},
         )
+
+    def test_playlist_partial_failure_returns_0_and_all_failed_returns_1(self) -> None:
+        resolved = ResolvedDependencies(
+            yt_dlp=("/usr/bin/yt-dlp",),
+            js_runtime="node",
+            executables={"curl": "/usr/bin/curl", "ffmpeg": "/usr/bin/ffmpeg"},
+        )
+        stdout = io.StringIO()
+        with (
+            patch("yt_hop.cli.check_dependencies", return_value=resolved),
+            patch("yt_hop.cli.subprocess.check_output", return_value="id1\nid2\n"),
+            patch(
+                "yt_hop.cli.download_track",
+                side_effect=[
+                    TrackResult("", "", False),
+                    TrackResult("Artist B", "Album B", True),
+                ],
+            ),
+            contextlib.redirect_stdout(stdout),
+        ):
+            rc_partial = cli.main(["https://www.youtube.com/playlist?list=PL123"])
+        self.assertEqual(rc_partial, 0)
+
+        stdout = io.StringIO()
+        with (
+            patch("yt_hop.cli.check_dependencies", return_value=resolved),
+            patch("yt_hop.cli.subprocess.check_output", return_value="id1\nid2\n"),
+            patch(
+                "yt_hop.cli.download_track",
+                side_effect=[
+                    TrackResult("", "", False),
+                    TrackResult("", "", False),
+                ],
+            ),
+            contextlib.redirect_stdout(stdout),
+        ):
+            rc_all_failed = cli.main(["https://www.youtube.com/playlist?list=PL123"])
+        self.assertEqual(rc_all_failed, 1)
 
     def test_playlist_fetch_failure_returns_1(self) -> None:
         resolved = ResolvedDependencies(

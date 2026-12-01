@@ -98,14 +98,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         sticky_artist = ""
         sticky_album = ""
+        succeeded = 0
         for idx, url in enumerate(urls, 1):
             if len(urls) > 1:
                 print(f"\n--- Track {idx}/{len(urls)} ---")
-            sticky_artist, sticky_album = download_track(
+            result = download_track(
                 url, sticky_artist, sticky_album, yt_dlp_cmd=yt_dlp_cmd
             )
+            sticky_artist = result.artist
+            sticky_album = result.album
+            if result.succeeded:
+                succeeded += 1
+        if urls and succeeded == 0:
+            return 1
         return 0
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         print("\nCancelled.", file=sys.stderr)
         return 130
 

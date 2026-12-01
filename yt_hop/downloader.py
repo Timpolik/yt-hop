@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 import json
 import os
 import re
@@ -16,6 +17,13 @@ _ = readline  # mark side-effect import as used
 
 BASE_DIR = os.path.expanduser("~/Μουσική/Yt-Hop")
 CHUNK_SIZE = 10 << 20  # 10 MiB, matching yt-dlp's YouTube DASH chunk size
+
+
+@dataclass(frozen=True)
+class TrackResult:
+    artist: str
+    album: str
+    succeeded: bool
 
 
 def sanitize(name: str, fallback: str) -> str:
@@ -217,12 +225,12 @@ def download_track(
     sticky_album: str = "",
     *,
     yt_dlp_cmd: Sequence[str] | None = None,
-) -> tuple[str, str]:
+) -> TrackResult:
     print(f"\nFetching info for: {video_url}")
     info = fetch_track_info(video_url, yt_dlp_cmd=yt_dlp_cmd)
     if not info:
         print(f"Skipping unavailable track: {video_url}", file=sys.stderr)
-        return sticky_artist, sticky_album
+        return TrackResult(sticky_artist, sticky_album, False)
 
     headers: dict[str, str] = info.get("http_headers") or {}
     copy_stream = is_aac_stream(info)
@@ -241,7 +249,7 @@ def download_track(
                 break
         else:
             print(f"ERROR: All hosts failed for {video_url}", file=sys.stderr)
-            return sticky_artist, sticky_album
+            return TrackResult(sticky_artist, sticky_album, False)
 
         default_title = info.get("track") or info.get("title") or "Unknown"
         artists = info.get("artists")
@@ -271,6 +279,10 @@ def download_track(
             album=album,
         )
 
-        subprocess.run(cmd, check=True)
+        try:
+            subprocess.run(cmd, check=True)
+        except subprocess.CalledProcessError:
+            print(f"ERROR: ffmpeg failed for {video_url}", file=sys.stderr)
+            return TrackResult(sticky_artist, sticky_album, False)
         print(f"Saved: {out_m4a}")
-        return artist, album
+        return TrackResult(artist, album, True)
