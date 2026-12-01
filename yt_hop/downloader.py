@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 import json
 import os
 import re
@@ -269,45 +268,3 @@ def download_track(
         subprocess.run(cmd, check=True)
         print(f"Saved: {out_m4a}")
         return artist, album
-
-
-def main() -> None:
-    if len(sys.argv) < 2:
-        print(f"Usage: {os.path.basename(sys.argv[0])} <youtube-video-or-playlist-url>")
-        sys.exit(1)
-
-    input_url = sys.argv[1]
-    if "/playlist" in input_url:
-        ids = subprocess.check_output(
-            [
-                *YT_DLP_CMD,
-                "--flat-playlist",
-                "--print", "id",
-                input_url,
-            ],
-            text=True,
-        ).splitlines()
-        host = (
-            "music.youtube.com"
-            if "music.youtube.com" in input_url
-            else "www.youtube.com"
-        )
-        urls = [f"https://{host}/watch?v={vid.strip()}" for vid in ids if vid.strip()]
-        print(f"Found {len(urls)} tracks in playlist.")
-    else:
-        urls = [input_url]
-
-    sticky_artist = ""
-    sticky_album = ""
-    for idx, url in enumerate(urls, 1):
-        if len(urls) > 1:
-            print(f"\n--- Track {idx}/{len(urls)} ---")
-        sticky_artist, sticky_album = download_track(url, sticky_artist, sticky_album)
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("\nCancelled.")
-        sys.exit(130)

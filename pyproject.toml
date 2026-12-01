@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yt-hop"
+dynamic = ["version"]
+description = "YouTube and YouTube Music audio downloader with automatic CDN failover, chunked downloads, native M4A copy, and interactive metadata tagging."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "yt-dlp[default]",
+]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Sound/Audio",
+]
+
+[project.urls]
+Homepage = "https://github.com/Timpolik/yt-hop"
+Repository = "https://github.com/Timpolik/yt-hop"
+Issues = "https://github.com/Timpolik/yt-hop/issues"
+
+[project.scripts]
+yt-hop = "yt_hop.cli:entrypoint"
+
+[tool.setuptools]
+packages = ["yt_hop"]
+
+[tool.setuptools.dynamic]
+version = {attr = "yt_hop.__version__"}
