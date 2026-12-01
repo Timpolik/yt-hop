@@ -110,6 +110,8 @@ class DownloaderHelperTests(unittest.TestCase):
         self.assertIn("youtube:player_client=visionos", first_cmd)
         self.assertNotIn("youtube:player_client=visionos", second_cmd)
         self.assertIn("deno", second_cmd)
+        self.assertEqual(first_cmd[-2:], ["--", "https://www.youtube.com/watch?v=abc"])
+        self.assertEqual(second_cmd[-2:], ["--", "https://www.youtube.com/watch?v=abc"])
         self.assertIn("visionos client failed", stderr.getvalue())
 
 

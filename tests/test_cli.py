@@ -155,6 +155,7 @@ class CliRuntimeBehaviorTests(unittest.TestCase):
                 "--flat-playlist",
                 "--print",
                 "id",
+                "--",
                 "https://music.youtube.com/playlist?list=PL123",
             ],
             text=True,

@@ -75,6 +75,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         *yt_dlp_cmd,
                         "--flat-playlist",
                         "--print", "id",
+                        "--",
                         input_url,
                     ],
                     text=True,

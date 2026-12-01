@@ -79,6 +79,7 @@ def fetch_track_info(
                     "-f", "ba[ext=m4a][acodec^=mp4a][protocol=https]/ba[protocol=https]",
                     "-j",
                     "--no-playlist",
+                    "--",
                     video_url,
                 ],
                 text=True,
