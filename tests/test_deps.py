@@ -1,4 +1,7 @@
+import importlib
+import os
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -6,6 +9,7 @@ from unittest.mock import patch
 from yt_hop.deps import (
     DOWNLOAD_TOOLS,
     MissingDependenciesError,
+    _find_safe_spec,
     build_yt_dlp_cmd,
     check_dependencies,
     resolve_js_runtime,
@@ -17,14 +21,14 @@ class ResolveYtDlpTests(unittest.TestCase):
     def test_prefers_active_python_module_when_installed(self) -> None:
         spec = SimpleNamespace(origin="/venv/site-packages/yt_dlp/__init__.py")
         with (
-            patch("yt_hop.deps.importlib.util.find_spec", return_value=spec),
+            patch("yt_hop.deps._find_safe_spec", return_value=spec),
             patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
         ):
             self.assertEqual(resolve_yt_dlp(), [sys.executable, "-P", "-m", "yt_dlp"])
 
     def test_falls_back_to_path_when_module_absent(self) -> None:
         with (
-            patch("yt_hop.deps.importlib.util.find_spec", return_value=None),
+            patch("yt_hop.deps._find_safe_spec", return_value=None),
             patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
         ):
             self.assertEqual(resolve_yt_dlp(), ["/usr/bin/yt-dlp"])
@@ -32,17 +36,61 @@ class ResolveYtDlpTests(unittest.TestCase):
     def test_ignores_namespace_package_without_origin(self) -> None:
         namespace_spec = SimpleNamespace(origin=None)
         with (
-            patch("yt_hop.deps.importlib.util.find_spec", return_value=namespace_spec),
+            patch("yt_hop.deps._find_safe_spec", return_value=namespace_spec),
             patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
         ):
             self.assertEqual(resolve_yt_dlp(), ["/usr/bin/yt-dlp"])
 
     def test_returns_none_when_neither_module_nor_path_exists(self) -> None:
         with (
-            patch("yt_hop.deps.importlib.util.find_spec", return_value=None),
+            patch("yt_hop.deps._find_safe_spec", return_value=None),
             patch("yt_hop.deps.shutil.which", return_value=None),
         ):
             self.assertIsNone(resolve_yt_dlp())
+
+    def test_ignores_cwd_module_and_package_when_not_in_safe_path(self) -> None:
+        for layout in ("file", "package"):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as tmpdir:
+                if layout == "file":
+                    with open(os.path.join(tmpdir, "yt_dlp.py"), "w", encoding="utf-8") as f:
+                        f.write("# stray cwd file\n")
+                else:
+                    pkg_dir = os.path.join(tmpdir, "yt_dlp")
+                    os.makedirs(pkg_dir)
+                    with open(os.path.join(pkg_dir, "__init__.py"), "w", encoding="utf-8") as f:
+                        f.write("# stray cwd package\n")
+                importlib.invalidate_caches()
+                with (
+                    patch.object(sys, "path", [tmpdir]),
+                    patch.object(sys, "flags", SimpleNamespace(safe_path=False)),
+                    patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
+                ):
+                    self.assertIsNone(_find_safe_spec("yt_dlp"))
+                    self.assertEqual(resolve_yt_dlp(), ["/usr/bin/yt-dlp"])
+
+    def test_finds_safe_path_package_behind_cwd_shadow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cwd_dir = os.path.join(tmpdir, "cwd")
+            site_dir = os.path.join(tmpdir, "site")
+            os.makedirs(cwd_dir)
+            os.makedirs(os.path.join(site_dir, "yt_dlp"))
+            with open(os.path.join(cwd_dir, "yt_dlp.py"), "w", encoding="utf-8") as f:
+                f.write("# stray cwd file\n")
+            site_init = os.path.join(site_dir, "yt_dlp", "__init__.py")
+            with open(site_init, "w", encoding="utf-8") as f:
+                f.write("# real site package\n")
+            importlib.invalidate_caches()
+            with (
+                patch.object(sys, "path", [cwd_dir, site_dir]),
+                patch.object(sys, "flags", SimpleNamespace(safe_path=False)),
+                patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
+            ):
+                spec = _find_safe_spec("yt_dlp")
+                self.assertIsNotNone(spec)
+                self.assertEqual(spec.origin, site_init)
+                self.assertEqual(
+                    resolve_yt_dlp(), [sys.executable, "-P", "-m", "yt_dlp"]
+                )
 
 
 class ResolveJsRuntimeTests(unittest.TestCase):
@@ -101,7 +149,7 @@ class CheckDependenciesTests(unittest.TestCase):
         }
         spec = SimpleNamespace(origin="/venv/site-packages/yt_dlp/__init__.py")
         with (
-            patch("yt_hop.deps.importlib.util.find_spec", return_value=spec),
+            patch("yt_hop.deps._find_safe_spec", return_value=spec),
             patch("yt_hop.deps.shutil.which", side_effect=available.get),
         ):
             deps = check_dependencies(DOWNLOAD_TOOLS)
@@ -115,7 +163,7 @@ class CheckDependenciesTests(unittest.TestCase):
 
     def test_reports_all_missing_tools_in_one_error(self) -> None:
         with (
-            patch("yt_hop.deps.importlib.util.find_spec", return_value=None),
+            patch("yt_hop.deps._find_safe_spec", return_value=None),
             patch("yt_hop.deps.shutil.which", return_value=None),
         ):
             with self.assertRaises(MissingDependenciesError) as ctx:
@@ -131,7 +179,7 @@ class CheckDependenciesTests(unittest.TestCase):
     def test_scoped_check_ignores_unrelated_tools(self) -> None:
         available = {"ffmpeg": "/usr/bin/ffmpeg"}
         with (
-            patch("yt_hop.deps.importlib.util.find_spec", return_value=None),
+            patch("yt_hop.deps._find_safe_spec", return_value=None),
             patch("yt_hop.deps.shutil.which", side_effect=available.get),
         ):
             deps = check_dependencies(("ffmpeg",))

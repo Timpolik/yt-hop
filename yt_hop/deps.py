@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+import importlib.machinery
 import importlib.util
 import shutil
 import sys
@@ -41,9 +42,25 @@ def format_missing_dependencies(missing: Sequence[str]) -> str:
     return "\n".join(lines)
 
 
+def _find_safe_spec(name: str) -> importlib.machinery.ModuleSpec | None:
+    """Find a module spec using the same safe-path rules as `python -P`."""
+    if sys.flags.safe_path or not sys.path:
+        return importlib.util.find_spec(name)
+    safe_path = sys.path[1:]
+    for finder in list(sys.meta_path):
+        if finder is importlib.machinery.PathFinder:
+            spec = finder.find_spec(name, safe_path)
+        else:
+            find_spec = getattr(finder, "find_spec", None)
+            spec = find_spec(name, None) if find_spec is not None else None
+        if spec is not None:
+            return spec
+    return None
+
+
 def resolve_yt_dlp() -> list[str] | None:
     """Prefer yt-dlp from the active Python environment, falling back to PATH."""
-    spec = importlib.util.find_spec("yt_dlp")
+    spec = _find_safe_spec("yt_dlp")
     if spec is not None and spec.origin is not None:
         return [sys.executable, "-P", "-m", "yt_dlp"]
     exe = shutil.which("yt-dlp")
