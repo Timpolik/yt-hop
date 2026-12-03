@@ -40,7 +40,7 @@ pipx install git+https://github.com/Timpolik/yt-hop.git
 
 #### Upgrading
 
-Update `yt-hop` to the latest release:
+Update `yt-hop` to the latest version from `main`:
 
 ```bash
 pipx upgrade yt-hop
