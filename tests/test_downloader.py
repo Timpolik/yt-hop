@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from yt_hop import downloader
+from yt_hop.config import Config
 
 
 class DownloaderHelperTests(unittest.TestCase):
@@ -224,6 +225,235 @@ class DownloadTrackResultTests(unittest.TestCase):
         self.assertEqual(
             result, downloader.TrackResult("New Artist", "New Album", True)
         )
+
+
+class FormatAndBitrateBehaviorTests(unittest.TestCase):
+    def test_decide_encoding_copy_vs_reencode_rules(self) -> None:
+        aac_129 = {"acodec": "mp4a.40.2", "abr": 129.5}
+        aac_256 = {"acodec": "mp4a.40.2", "abr": 256.2}
+        opus_155 = {"acodec": "opus", "abr": 155.0}
+
+        # Auto preserves matching native stream
+        d_auto = downloader.decide_encoding(aac_129, "m4a", "auto")
+        self.assertTrue(d_auto.copy_stream)
+        self.assertEqual(d_auto.reason, "copying stream")
+
+        # Matching target within ±8% VBR tolerance copies cleanly
+        d_match = downloader.decide_encoding(aac_129, "m4a", "128k")
+        self.assertTrue(d_match.copy_stream)
+        self.assertEqual(d_match.reason, "copying stream")
+
+        # Higher target than source copies and tells the user
+        d_higher = downloader.decide_encoding(aac_129, "m4a", "256k")
+        self.assertTrue(d_higher.copy_stream)
+        self.assertIn("below requested 256k", d_higher.reason)
+
+        # Lower target than source re-encodes down
+        d_lower_96 = downloader.decide_encoding(aac_129, "m4a", "96k")
+        self.assertFalse(d_lower_96.copy_stream)
+        self.assertEqual(d_lower_96.target_bitrate, "96k")
+
+        d_lower_128 = downloader.decide_encoding(aac_256, "m4a", "128k")
+        self.assertFalse(d_lower_128.copy_stream)
+        self.assertEqual(d_lower_128.target_bitrate, "128k")
+
+        # Unknown bitrate on matching stream copies with notice
+        d_unknown = downloader.decide_encoding({"acodec": "mp4a.40.2"}, "m4a", "192k")
+        self.assertTrue(d_unknown.copy_stream)
+        self.assertIn("source bitrate unknown", d_unknown.reason)
+        self.assertIn("192k", d_unknown.reason)
+
+        # Different formats transcode with format defaults (or explicit bitrate)
+        d_mp3_auto = downloader.decide_encoding(opus_155, "mp3", "auto")
+        self.assertFalse(d_mp3_auto.copy_stream)
+        self.assertEqual(d_mp3_auto.target_bitrate, "192k")
+
+        d_mp3_320 = downloader.decide_encoding(opus_155, "mp3", "320k")
+        self.assertFalse(d_mp3_320.copy_stream)
+        self.assertEqual(d_mp3_320.target_bitrate, "320k")
+
+        d_opus_copy = downloader.decide_encoding(opus_155, "opus", "auto")
+        self.assertTrue(d_opus_copy.copy_stream)
+
+        d_opus_fallback = downloader.decide_encoding(aac_129, "opus", "auto")
+        self.assertFalse(d_opus_fallback.copy_stream)
+        self.assertEqual(d_opus_fallback.target_bitrate, "160k")
+
+    def test_build_ffmpeg_cmd_for_mp3_and_opus(self) -> None:
+        mp3_cmd = downloader.build_ffmpeg_cmd(
+            "/tmp/in",
+            "/tmp/out.mp3",
+            copy_stream=False,
+            output_format="mp3",
+            bitrate="320k",
+            title="Song",
+        )
+        self.assertEqual(mp3_cmd[mp3_cmd.index("-c:a") + 1], "libmp3lame")
+        self.assertEqual(mp3_cmd[mp3_cmd.index("-b:a") + 1], "320k")
+        self.assertIn("-id3v2_version", mp3_cmd)
+        self.assertNotIn("+faststart", mp3_cmd)
+
+        opus_copy_cmd = downloader.build_ffmpeg_cmd(
+            "/tmp/in",
+            "/tmp/out.opus",
+            copy_stream=True,
+            output_format="opus",
+        )
+        self.assertEqual(opus_copy_cmd[opus_copy_cmd.index("-c:a") + 1], "copy")
+        self.assertNotIn("+faststart", opus_copy_cmd)
+
+        opus_transcode_cmd = downloader.build_ffmpeg_cmd(
+            "/tmp/in",
+            "/tmp/out.opus",
+            copy_stream=False,
+            output_format="opus",
+            bitrate="160k",
+        )
+        self.assertEqual(opus_transcode_cmd[opus_transcode_cmd.index("-c:a") + 1], "libopus")
+        self.assertEqual(opus_transcode_cmd[opus_transcode_cmd.index("-b:a") + 1], "160k")
+        self.assertNotIn("+faststart", opus_transcode_cmd)
+
+    def test_fetch_track_info_selects_format_and_respects_player_client_override(self) -> None:
+        payload = json.dumps({"url": "https://rr1---sn-aaa.googlevideo.com/v", "acodec": "opus"})
+        with patch("yt_hop.downloader.subprocess.check_output", return_value=payload) as mock_co:
+            info = downloader.fetch_track_info(
+                "https://www.youtube.com/watch?v=abc",
+                yt_dlp_cmd=["/usr/bin/yt-dlp"],
+                output_format="opus",
+            )
+        self.assertIsNotNone(info)
+        cmd = mock_co.call_args.args[0]
+        self.assertEqual(
+            cmd[cmd.index("-f") + 1],
+            "ba[acodec=opus][protocol=https]/ba[protocol=https]",
+        )
+
+        # Explicit player_client in yt_dlp_cmd skips the visionos override attempt
+        with patch(
+            "yt_hop.downloader.subprocess.check_output",
+            side_effect=subprocess.CalledProcessError(1, "yt-dlp"),
+        ) as mock_co_override:
+            info_none = downloader.fetch_track_info(
+                "https://www.youtube.com/watch?v=abc",
+                yt_dlp_cmd=["/usr/bin/yt-dlp", "--extractor-args", "youtube:player_client=web"],
+            )
+        self.assertIsNone(info_none)
+        self.assertEqual(mock_co_override.call_count, 1)
+        self.assertNotIn("youtube:player_client=visionos", mock_co_override.call_args.args[0])
+
+    def test_probe_audio_bitrate_prefers_ffprobe_and_falls_back_to_ffmpeg(self) -> None:
+        ffprobe_json = json.dumps({"streams": [{"bit_rate": "192000"}], "format": {}})
+        with (
+            patch("yt_hop.downloader.shutil.which", return_value="/usr/bin/ffprobe"),
+            patch(
+                "yt_hop.downloader.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, stdout=ffprobe_json, stderr=""),
+            ),
+        ):
+            self.assertEqual(downloader.probe_audio_bitrate("/tmp/a"), 192.0)
+
+        ffmpeg_stderr = (
+            "Duration: 00:03:00.00, start: 0.000000, bitrate: 131 kb/s\n"
+            "  Stream #0:0: Audio: aac (LC), 44100 Hz, stereo, fltp, 128 kb/s\n"
+        )
+        with (
+            patch("yt_hop.downloader.shutil.which", return_value=None),
+            patch(
+                "yt_hop.downloader.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=ffmpeg_stderr),
+            ),
+        ):
+            self.assertEqual(downloader.probe_audio_bitrate("/tmp/a"), 128.0)
+
+    def test_download_chunked_applies_custom_chunk_size_and_connect_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dest = os.path.join(tmpdir, "out")
+            chunk_path = os.path.join(tmpdir, "chunk")
+
+            def fake_curl(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[bytes]:
+                with open(chunk_path, "wb") as f:
+                    f.write(b"1234")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch("yt_hop.downloader.subprocess.run", side_effect=fake_curl) as mock_run:
+                ok = downloader.download_chunked(
+                    "https://rr1---sn-aaa.googlevideo.com/v",
+                    dest,
+                    {},
+                    tmpdir,
+                    chunk_size=1024,
+                    connect_timeout=7,
+                )
+
+            self.assertTrue(ok)
+            cmd = mock_run.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("--connect-timeout") + 1], "7")
+            self.assertEqual(cmd[cmd.index("-r") + 1], "0-1023")
+
+    def test_download_track_uses_config_and_probes_missing_bitrate_after_download(self) -> None:
+        info = {
+            "url": "https://rr1---sn-aaa.googlevideo.com/v",
+            "acodec": "mp4a.40.2",
+            "title": "Song",
+        }
+        stdout = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Config(
+                output_dir=tmpdir,
+                output_format="m4a",
+                audio_bitrate="96k",
+                connect_timeout=5,
+                chunk_size_mib=4,
+            )
+            with (
+                patch("yt_hop.downloader.fetch_track_info", return_value=info) as mock_fetch,
+                patch("yt_hop.downloader.download_chunked", return_value=True) as mock_dl,
+                patch("yt_hop.downloader.probe_audio_bitrate", return_value=256.0) as mock_probe,
+                patch("builtins.input", side_effect=["Song", "Artist", "Album"]),
+                patch("yt_hop.downloader.subprocess.run") as mock_ffmpeg,
+                contextlib.redirect_stdout(stdout),
+            ):
+                result = downloader.download_track(
+                    "https://www.youtube.com/watch?v=ok", config=cfg
+                )
+
+        self.assertEqual(result, downloader.TrackResult("Artist", "Album", True))
+        self.assertEqual(mock_fetch.call_args.kwargs["output_format"], "m4a")
+        self.assertEqual(mock_dl.call_args.kwargs["chunk_size"], 4 << 20)
+        self.assertEqual(mock_dl.call_args.kwargs["connect_timeout"], 5)
+        mock_probe.assert_called_once()
+        ffmpeg_cmd = mock_ffmpeg.call_args.args[0]
+        self.assertEqual(ffmpeg_cmd[ffmpeg_cmd.index("-c:a") + 1], "aac")
+        self.assertEqual(ffmpeg_cmd[ffmpeg_cmd.index("-b:a") + 1], "96k")
+        self.assertTrue(ffmpeg_cmd[-1].endswith(os.path.join("Artist", "Song.m4a")))
+        self.assertIn("re-encoding to AAC 96k", stdout.getvalue())
+
+    def test_download_track_saves_mp3_extension_with_config(self) -> None:
+        info = {
+            "url": "https://rr1---sn-aaa.googlevideo.com/v",
+            "acodec": "opus",
+            "abr": 150.0,
+            "title": "Song",
+        }
+        stdout = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Config(output_dir=tmpdir, output_format="mp3", audio_bitrate="320k")
+            with (
+                patch("yt_hop.downloader.fetch_track_info", return_value=info),
+                patch("yt_hop.downloader.download_chunked", return_value=True),
+                patch("builtins.input", side_effect=["Song", "Artist", "Album"]),
+                patch("yt_hop.downloader.subprocess.run") as mock_ffmpeg,
+                contextlib.redirect_stdout(stdout),
+            ):
+                result = downloader.download_track(
+                    "https://www.youtube.com/watch?v=ok", config=cfg
+                )
+
+        self.assertTrue(result.succeeded)
+        ffmpeg_cmd = mock_ffmpeg.call_args.args[0]
+        self.assertEqual(ffmpeg_cmd[ffmpeg_cmd.index("-c:a") + 1], "libmp3lame")
+        self.assertEqual(ffmpeg_cmd[ffmpeg_cmd.index("-b:a") + 1], "320k")
+        self.assertTrue(ffmpeg_cmd[-1].endswith(os.path.join("Artist", "Song.mp3")))
 
 
 if __name__ == "__main__":

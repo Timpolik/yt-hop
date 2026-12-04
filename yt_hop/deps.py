@@ -77,9 +77,20 @@ def resolve_js_runtime() -> str | None:
     return None
 
 
+def _has_cli_flag(args: Sequence[str], *flags: str) -> bool:
+    for arg in args:
+        for flag in flags:
+            if arg == flag or arg.startswith(f"{flag}="):
+                return True
+    return False
+
+
 def build_yt_dlp_cmd(
     yt_dlp_cmd: Sequence[str] | None = None,
     js_runtime: str | None = None,
+    *,
+    cookies_from_browser: str = "",
+    extra_args: Sequence[str] = (),
 ) -> list[str]:
     base = (
         list(yt_dlp_cmd)
@@ -87,10 +98,16 @@ def build_yt_dlp_cmd(
         else (resolve_yt_dlp() or ["yt-dlp"])
     )
     runtime = js_runtime if js_runtime is not None else resolve_js_runtime()
+    extra = list(extra_args)
     cmd = [*base]
-    if runtime:
+    if runtime and not _has_cli_flag(extra, "--js-runtimes", "--no-js-runtimes"):
         cmd += ["--js-runtimes", runtime]
-    cmd += ["--remote-components", "ejs:github"]
+    if not _has_cli_flag(extra, "--remote-components", "--no-remote-components"):
+        cmd += ["--remote-components", "ejs:github"]
+    if extra:
+        cmd += extra
+    if cookies_from_browser:
+        cmd += ["--cookies-from-browser", cookies_from_browser]
     return cmd
 
 

@@ -149,6 +149,54 @@ class BuildYtDlpCmdTests(unittest.TestCase):
             ],
         )
 
+    def test_appends_extra_args_and_cookies_without_breaking_auto_runtime(self) -> None:
+        cmd = build_yt_dlp_cmd(
+            ["/usr/bin/yt-dlp"],
+            "deno",
+            cookies_from_browser="firefox",
+            extra_args=("--proxy", "socks5://127.0.0.1:1080"),
+        )
+        self.assertEqual(
+            cmd,
+            [
+                "/usr/bin/yt-dlp",
+                "--js-runtimes",
+                "deno",
+                "--remote-components",
+                "ejs:github",
+                "--proxy",
+                "socks5://127.0.0.1:1080",
+                "--cookies-from-browser",
+                "firefox",
+            ],
+        )
+
+    def test_respects_user_js_runtime_and_remote_component_overrides(self) -> None:
+        cmd = build_yt_dlp_cmd(
+            ["/usr/bin/yt-dlp"],
+            "deno",
+            extra_args=("--js-runtimes", "node", "--remote-components=ejs:npm"),
+        )
+        self.assertEqual(
+            cmd,
+            [
+                "/usr/bin/yt-dlp",
+                "--js-runtimes",
+                "node",
+                "--remote-components=ejs:npm",
+            ],
+        )
+
+        no_flags_cmd = build_yt_dlp_cmd(
+            ["/usr/bin/yt-dlp"],
+            "deno",
+            extra_args=("--no-js-runtimes", "--no-remote-components"),
+        )
+        self.assertEqual(
+            no_flags_cmd,
+            ["/usr/bin/yt-dlp", "--no-js-runtimes", "--no-remote-components"],
+        )
+
 
 class CheckDependenciesTests(unittest.TestCase):
     def test_succeeds_when_all_download_tools_present(self) -> None:
