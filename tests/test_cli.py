@@ -732,6 +732,21 @@ class ConfigCliTests(_IsolatedConfigTestCase):
         self.assertIn("audio_bitrate", stderr.getvalue())
         mock_check.assert_not_called()
 
+    def test_non_directory_output_dir_fails_before_deps(self) -> None:
+        not_a_dir = Path(self._tmpdir.name) / "existing_file"
+        not_a_dir.write_text("x", encoding="utf-8")
+        stderr = io.StringIO()
+        with (
+            patch("yt_hop.cli.check_dependencies") as mock_check,
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc = cli.main(
+                ["-o", str(not_a_dir), "https://www.youtube.com/watch?v=abc123"]
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("not a directory", stderr.getvalue())
+        mock_check.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

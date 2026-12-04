@@ -441,6 +441,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
 
         config = loaded_config.config
+        output_dir_path = config.output_dir_path
+        try:
+            if output_dir_path.exists() and not output_dir_path.is_dir():
+                print(
+                    f"Error: Output directory path is not a directory: {output_dir_path}",
+                    file=sys.stderr,
+                )
+                return 1
+        except OSError as exc:
+            print(
+                f"Error: Cannot access output directory {output_dir_path}: {exc}",
+                file=sys.stderr,
+            )
+            return 1
 
         required_tools = (
             tuple(tool for tool in DOWNLOAD_TOOLS if tool != "js-runtime")

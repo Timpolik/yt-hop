@@ -203,6 +203,34 @@ class DownloadTrackResultTests(unittest.TestCase):
         )
         self.assertIn("ERROR: ffmpeg failed", stderr.getvalue())
 
+    def test_output_dir_makedirs_error_skips_track_cleanly(self) -> None:
+        info = {
+            "url": "https://rr1---sn-aaa.googlevideo.com/v",
+            "acodec": "mp4a.40.2",
+            "title": "Song",
+        }
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            patch("yt_hop.downloader.BASE_DIR", tmpdir),
+            patch("yt_hop.downloader.fetch_track_info", return_value=info),
+            patch("yt_hop.downloader.download_chunked", return_value=True),
+            patch("builtins.input", side_effect=["Song", "Artist", "Album"]),
+            patch("yt_hop.downloader.os.makedirs", side_effect=PermissionError("denied")),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = downloader.download_track(
+                "https://www.youtube.com/watch?v=permfail",
+                sticky_artist="Prev Artist",
+                sticky_album="Prev Album",
+            )
+
+        self.assertEqual(
+            result, downloader.TrackResult("Prev Artist", "Prev Album", False)
+        )
+        self.assertIn("Failed to create output directory", stderr.getvalue())
+
     def test_successful_track_returns_updated_metadata_and_succeeded_true(self) -> None:
         info = {
             "url": "https://rr1---sn-aaa.googlevideo.com/v",

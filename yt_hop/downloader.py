@@ -667,7 +667,14 @@ def download_track(
         folder_artist = sanitize(artist, "Unknown Artist")
         file_title = sanitize(title, "Unknown Title")
         target_dir = os.path.join(base_dir, folder_artist)
-        os.makedirs(target_dir, exist_ok=True)
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+        except OSError as exc:
+            print(
+                f"ERROR: Failed to create output directory {target_dir}: {exc}",
+                file=sys.stderr,
+            )
+            return TrackResult(sticky_artist, sticky_album, False)
         out_file = os.path.join(target_dir, f"{file_title}.{output_format}")
 
         cmd = build_ffmpeg_cmd(
