@@ -409,6 +409,75 @@ class ConfigCliTests(_IsolatedConfigTestCase):
                     cli.main(["config", f"--config={custom}", "list"]), 0
                 )
             self.assertIn(str(custom), stdout.getvalue())
+
+            # Trailing --config on `config set` writes to custom file without mutating default
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(
+                    cli.main(
+                        ["config", "set", "output_dir", "~/Custom", "--config", str(custom)]
+                    ),
+                    0,
+                )
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(
+                    cli.main(
+                        [
+                            "config",
+                            "set",
+                            "yt_dlp_args",
+                            "--proxy socks5://127.0.0.1:1080",
+                            f"--config={custom}",
+                        ]
+                    ),
+                    0,
+                )
+            self.assertFalse(self.xdg_config_file.exists())
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(
+                    cli.main(["config", "get", "yt_dlp_args", "--config", str(custom)]),
+                    0,
+                )
+            self.assertEqual(
+                stdout.getvalue().strip(), "--proxy socks5://127.0.0.1:1080"
+            )
+
+            # `--config-locations` (yt-dlp flag) and args after `--` remain intact
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(
+                    cli.main(
+                        [
+                            "--config",
+                            str(custom),
+                            "config",
+                            "set",
+                            "yt_dlp_args",
+                            "--config-locations",
+                            "/etc/yt-dlp.conf",
+                        ]
+                    ),
+                    0,
+                )
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(
+                    cli.main(["config", "get", "yt_dlp_args", "--config", str(custom)]),
+                    0,
+                )
+            self.assertEqual(
+                stdout.getvalue().strip(), "--config-locations /etc/yt-dlp.conf"
+            )
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                rc_missing_path = cli.main(
+                    ["config", "set", "output_dir", "~/Custom", "--config"]
+                )
+            self.assertEqual(rc_missing_path, 2)
+            self.assertIn("--config", stderr.getvalue())
             mock_check.assert_not_called()
 
     def test_invalid_config_key_and_value_fail_cleanly(self) -> None:
@@ -460,7 +529,7 @@ class ConfigCliTests(_IsolatedConfigTestCase):
             rc = cli.main(
                 [
                     "-o", "~/OneTime",
-                    "-f", "mp3",
+                    "-f", "MP3",
                     "-b", "320k",
                     "--cookies-from-browser", "firefox",
                     "https://www.youtube.com/watch?v=abc123",

@@ -76,6 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-f",
         "--format",
         dest="output_format",
+        type=lambda value: value.strip().lower(),
         choices=SUPPORTED_OUTPUT_FORMATS,
         default=None,
         help="Override output audio format for this run (m4a, mp3, or opus)",
@@ -264,6 +265,35 @@ def _split_config_invocation(argv: Sequence[str]) -> tuple[bool, list[str]]:
     return False, tokens
 
 
+def _extract_set_config_flag(
+    raw_values: Sequence[str],
+    current_config_path: str | None,
+) -> tuple[list[str], str | None]:
+    """Extract --config PATH / --config=PATH from `config set` values before `--`."""
+    tokens = list(raw_values)
+    kept: list[str] = []
+    config_path = current_config_path
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            kept.extend(tokens[idx:])
+            break
+        if tok == "--config":
+            if idx + 1 >= len(tokens):
+                raise ConfigError("argument --config: expected one argument")
+            config_path = tokens[idx + 1]
+            idx += 2
+            continue
+        if tok.startswith("--config="):
+            config_path = tok.split("=", 1)[1]
+            idx += 1
+            continue
+        kept.append(tok)
+        idx += 1
+    return kept, config_path
+
+
 def _run_config_command(config_argv: Sequence[str]) -> int:
     try:
         args = build_config_parser().parse_args(config_argv)
@@ -286,12 +316,15 @@ def _run_config_command(config_argv: Sequence[str]) -> int:
         if action == "set":
             spec = get_key_spec(args.key)
             try:
-                spec.parse_cli(args.value)
+                value_tokens, config_path = _extract_set_config_flag(
+                    args.value, config_path
+                )
+                spec.parse_cli(value_tokens)
             except ConfigError as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 return 2
             path, saved_val = set_config_value(
-                args.key, args.value, config_path=config_path
+                args.key, value_tokens, config_path=config_path
             )
             print(f"Set {args.key} = {spec.format_list(saved_val)} in {path}")
             return 0
