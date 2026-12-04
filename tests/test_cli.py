@@ -320,6 +320,49 @@ class ConfigCliTests(_IsolatedConfigTestCase):
             for key in CONFIG_KEY_NAMES:
                 self.assertIn(key, text)
 
+    def test_config_set_help_after_key_shows_help_without_writing_config(self) -> None:
+        for argv in (
+            ["config", "set", "output_dir", "--help"],
+            ["config", "set", "output_dir", "-h"],
+            ["config", "set", "yt_dlp_args", "--help"],
+            ["config", "set", "connect_timeout", "5", "--help"],
+        ):
+            stdout = io.StringIO()
+            with (
+                self.subTest(argv=argv),
+                patch("yt_hop.cli.check_dependencies") as mock_check,
+                contextlib.redirect_stdout(stdout),
+            ):
+                rc = cli.main(argv)
+
+            self.assertEqual(rc, 0)
+            mock_check.assert_not_called()
+            self.assertFalse(self.xdg_config_file.exists())
+            self.assertIn("usage: yt-hop config set", stdout.getvalue())
+
+        # Literal --help and --config after `--` are preserved as values
+        stdout = io.StringIO()
+        with (
+            patch("yt_hop.cli.check_dependencies"),
+            contextlib.redirect_stdout(stdout),
+        ):
+            rc = cli.main(["config", "set", "output_dir", "--", "--help"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(self.xdg_config_file.exists())
+        self.assertIn('output_dir = "--help"', self.xdg_config_file.read_text(encoding="utf-8"))
+
+        stdout = io.StringIO()
+        with (
+            patch("yt_hop.cli.check_dependencies"),
+            contextlib.redirect_stdout(stdout),
+        ):
+            rc = cli.main(["config", "set", "yt_dlp_args", "--", "--config", "/etc/yt-dlp.conf"])
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            'yt_dlp_args = ["--config", "/etc/yt-dlp.conf"]',
+            self.xdg_config_file.read_text(encoding="utf-8"),
+        )
+
     def test_config_subcommands_run_without_download_dependencies(self) -> None:
         with patch("yt_hop.cli.check_dependencies") as mock_check:
             out = io.StringIO()

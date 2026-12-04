@@ -266,6 +266,47 @@ def _split_config_invocation(argv: Sequence[str]) -> tuple[bool, list[str]]:
     return False, tokens
 
 
+def _set_value_after_separator(
+    config_argv: Sequence[str],
+    value_count: int,
+) -> bool:
+    """Return True when argparse consumed a `--` separator before `config set` values."""
+    prefix_end = len(config_argv) - value_count
+    idx = 0
+    while idx < prefix_end:
+        tok = config_argv[idx]
+        if tok == "--config":
+            idx += 2
+            continue
+        if tok.startswith("--config="):
+            idx += 1
+            continue
+        if tok == "--":
+            return True
+        idx += 1
+    return False
+
+
+def _has_set_help_flag(raw_values: Sequence[str]) -> bool:
+    """Return True when -h/--help appears in `config set` values before `--`."""
+    tokens = list(raw_values)
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            return False
+        if tok == "--config":
+            idx += 2
+            continue
+        if tok.startswith("--config="):
+            idx += 1
+            continue
+        if tok in ("-h", "--help"):
+            return True
+        idx += 1
+    return False
+
+
 def _extract_set_config_flag(
     raw_values: Sequence[str],
     current_config_path: str | None,
@@ -315,11 +356,21 @@ def _run_config_command(config_argv: Sequence[str]) -> int:
             print(format_config_value(args.key, val))
             return 0
         if action == "set":
+            after_sep = _set_value_after_separator(config_argv, len(args.value))
+            if not after_sep and _has_set_help_flag(args.value):
+                try:
+                    build_config_parser().parse_args(["set", "--help"])
+                except SystemExit as exc:
+                    return exc.code if isinstance(exc.code, int) else 0
+                return 0
             spec = get_key_spec(args.key)
             try:
-                value_tokens, config_path = _extract_set_config_flag(
-                    args.value, config_path
-                )
+                if after_sep:
+                    value_tokens = list(args.value)
+                else:
+                    value_tokens, config_path = _extract_set_config_flag(
+                        args.value, config_path
+                    )
                 spec.parse_cli(value_tokens)
             except ConfigError as exc:
                 print(f"Error: {exc}", file=sys.stderr)
