@@ -22,6 +22,7 @@ from yt_hop.deps import (
     MissingDependenciesError,
     build_yt_dlp_cmd,
     check_dependencies,
+    has_js_runtime_override,
 )
 from yt_hop.downloader import download_track
 
@@ -381,8 +382,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         config = loaded_config.config
 
+        required_tools = (
+            tuple(tool for tool in DOWNLOAD_TOOLS if tool != "js-runtime")
+            if has_js_runtime_override(config.yt_dlp_args)
+            else DOWNLOAD_TOOLS
+        )
         try:
-            deps = check_dependencies(DOWNLOAD_TOOLS)
+            deps = check_dependencies(required_tools)
         except MissingDependenciesError as exc:
             print(exc, file=sys.stderr)
             return 1

@@ -567,6 +567,34 @@ class ConfigCliTests(_IsolatedConfigTestCase):
             config=expected_cfg,
         )
 
+    def test_yt_dlp_js_runtime_override_skips_js_runtime_dep_check(self) -> None:
+        self.xdg_config_file.parent.mkdir(parents=True, exist_ok=True)
+        for args_toml in (
+            'yt_dlp_args = ["--js-runtimes", "bun"]\n',
+            'yt_dlp_args = ["--no-js-runtimes"]\n',
+        ):
+            with self.subTest(args_toml=args_toml):
+                self.xdg_config_file.write_text(args_toml, encoding="utf-8")
+                resolved = ResolvedDependencies(
+                    yt_dlp=("/usr/bin/yt-dlp",),
+                    js_runtime=None,
+                    executables={"curl": "/usr/bin/curl", "ffmpeg": "/usr/bin/ffmpeg"},
+                )
+                with (
+                    patch("yt_hop.cli.check_dependencies", return_value=resolved) as mock_check,
+                    patch(
+                        "yt_hop.cli.download_track",
+                        return_value=TrackResult("Artist", "Album", True),
+                    ) as mock_download,
+                ):
+                    rc = cli.main(["https://www.youtube.com/watch?v=abc123"])
+
+                self.assertEqual(rc, 0)
+                mock_check.assert_called_once_with(("yt-dlp", "curl", "ffmpeg"))
+                dispatched_cmd = mock_download.call_args.kwargs["yt_dlp_cmd"]
+                self.assertNotIn("deno", dispatched_cmd)
+                self.assertNotIn("node", dispatched_cmd)
+
     def test_malformed_config_and_invalid_cli_override_fail_before_deps(self) -> None:
         self.xdg_config_file.parent.mkdir(parents=True, exist_ok=True)
         self.xdg_config_file.write_text("bad = [\n", encoding="utf-8")

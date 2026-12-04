@@ -85,6 +85,11 @@ def _has_cli_flag(args: Sequence[str], *flags: str) -> bool:
     return False
 
 
+def has_js_runtime_override(args: Sequence[str]) -> bool:
+    """Return True when yt-dlp args explicitly override JS runtime selection."""
+    return _has_cli_flag(args, "--js-runtimes", "--no-js-runtimes")
+
+
 def build_yt_dlp_cmd(
     yt_dlp_cmd: Sequence[str] | None = None,
     js_runtime: str | None = None,
@@ -97,11 +102,12 @@ def build_yt_dlp_cmd(
         if yt_dlp_cmd is not None
         else (resolve_yt_dlp() or ["yt-dlp"])
     )
-    runtime = js_runtime if js_runtime is not None else resolve_js_runtime()
     extra = list(extra_args)
     cmd = [*base]
-    if runtime and not _has_cli_flag(extra, "--js-runtimes", "--no-js-runtimes"):
-        cmd += ["--js-runtimes", runtime]
+    if not has_js_runtime_override(extra):
+        runtime = js_runtime if js_runtime is not None else resolve_js_runtime()
+        if runtime:
+            cmd += ["--js-runtimes", runtime]
     if not _has_cli_flag(extra, "--remote-components", "--no-remote-components"):
         cmd += ["--remote-components", "ejs:github"]
     if extra:
