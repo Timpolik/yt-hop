@@ -279,6 +279,42 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
         self.assertFalse(d_opus_fallback.copy_stream)
         self.assertEqual(d_opus_fallback.target_bitrate, "160k")
 
+        # Direct callers get normalized bitrates (e.g. 128K -> 128k, 1m -> 1M)
+        d_norm_aac = downloader.decide_encoding(aac_256, "m4a", "128K")
+        self.assertFalse(d_norm_aac.copy_stream)
+        self.assertEqual(d_norm_aac.target_bitrate, "128k")
+
+        d_norm_mp3 = downloader.decide_encoding(opus_155, "mp3", "1m")
+        self.assertFalse(d_norm_mp3.copy_stream)
+        self.assertEqual(d_norm_mp3.target_bitrate, "1M")
+
+        # libopus bitrate ceiling is clamped to 256k/channel (256k mono, 512k stereo)
+        d_opus_mono = downloader.decide_encoding(
+            {"acodec": "mp4a.40.2", "abr": 128.0, "audio_channels": 1},
+            "opus",
+            "320k",
+        )
+        self.assertFalse(d_opus_mono.copy_stream)
+        self.assertEqual(d_opus_mono.target_bitrate, "256k")
+        self.assertIn("clamped from 320k", d_opus_mono.reason)
+
+        d_opus_stereo_ok = downloader.decide_encoding(
+            {"acodec": "mp4a.40.2", "abr": 128.0, "audio_channels": 2},
+            "opus",
+            "320k",
+        )
+        self.assertFalse(d_opus_stereo_ok.copy_stream)
+        self.assertEqual(d_opus_stereo_ok.target_bitrate, "320k")
+
+        d_opus_stereo_cap = downloader.decide_encoding(
+            {"acodec": "mp4a.40.2", "abr": 128.0, "audio_channels": 2},
+            "opus",
+            "1m",
+        )
+        self.assertFalse(d_opus_stereo_cap.copy_stream)
+        self.assertEqual(d_opus_stereo_cap.target_bitrate, "512k")
+        self.assertIn("clamped from 1M", d_opus_stereo_cap.reason)
+
     def test_build_ffmpeg_cmd_for_mp3_and_opus(self) -> None:
         mp3_cmd = downloader.build_ffmpeg_cmd(
             "/tmp/in",
@@ -401,6 +437,61 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
             ),
         ):
             self.assertEqual(downloader.probe_audio_bitrate("/tmp/a"), 128.0)
+
+        # Non-numeric or zero stream bit_rate (e.g. "N/A", "0") falls back to format.bit_rate
+        for stream_rate in ("N/A", "0"):
+            na_json = json.dumps(
+                {"streams": [{"bit_rate": stream_rate}], "format": {"bit_rate": "131000"}}
+            )
+            with (
+                self.subTest(stream_rate=stream_rate),
+                patch("yt_hop.downloader.shutil.which", return_value="/usr/bin/ffprobe"),
+                patch(
+                    "yt_hop.downloader.subprocess.run",
+                    return_value=subprocess.CompletedProcess([], 0, stdout=na_json, stderr=""),
+                ) as mock_run,
+            ):
+                self.assertEqual(downloader.probe_audio_bitrate("/tmp/a"), 131.0)
+                mock_run.assert_called_once()
+
+    def test_probe_audio_channels_and_opus_mono_clamp_in_download_track(self) -> None:
+        ch_json = json.dumps({"streams": [{"channels": 1}]})
+        with (
+            patch("yt_hop.downloader.shutil.which", return_value="/usr/bin/ffprobe"),
+            patch(
+                "yt_hop.downloader.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, stdout=ch_json, stderr=""),
+            ),
+        ):
+            self.assertEqual(downloader.probe_audio_channels("/tmp/a"), 1)
+
+        info = {
+            "url": "https://rr1---sn-aaa.googlevideo.com/v",
+            "acodec": "mp4a.40.2",
+            "abr": 128.0,
+            "title": "Mono Song",
+        }
+        stdout = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Config(output_dir=tmpdir, output_format="opus", audio_bitrate="320k")
+            with (
+                patch("yt_hop.downloader.fetch_track_info", return_value=info),
+                patch("yt_hop.downloader.download_chunked", return_value=True),
+                patch("yt_hop.downloader.probe_audio_channels", return_value=1) as mock_ch,
+                patch("builtins.input", side_effect=["Mono Song", "Artist", "Album"]),
+                patch("yt_hop.downloader.subprocess.run") as mock_ffmpeg,
+                contextlib.redirect_stdout(stdout),
+            ):
+                result = downloader.download_track(
+                    "https://www.youtube.com/watch?v=mono", config=cfg
+                )
+
+        self.assertTrue(result.succeeded)
+        mock_ch.assert_called_once()
+        ffmpeg_cmd = mock_ffmpeg.call_args.args[0]
+        self.assertEqual(ffmpeg_cmd[ffmpeg_cmd.index("-c:a") + 1], "libopus")
+        self.assertEqual(ffmpeg_cmd[ffmpeg_cmd.index("-b:a") + 1], "256k")
+        self.assertIn("clamped from 320k", stdout.getvalue())
 
     def test_download_chunked_applies_custom_chunk_size_and_connect_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

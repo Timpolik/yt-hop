@@ -19,6 +19,7 @@ from yt_hop.config import (
     DEFAULT_OUTPUT_DIR,
     DEFAULT_OUTPUT_FORMAT,
     Config,
+    normalize_audio_bitrate,
     parse_bitrate_kbps,
 )
 from yt_hop.deps import build_yt_dlp_cmd
@@ -40,6 +41,7 @@ _DEFAULT_TRANSCODE_BITRATES: dict[str, str] = {
     "opus": "160k",
 }
 _BITRATE_VBR_TOLERANCE = 0.08
+_OPUS_MAX_KBPS_PER_CHANNEL = 256
 
 
 @dataclass(frozen=True)
@@ -293,6 +295,13 @@ def extract_source_bitrate_kbps(info: dict[str, Any]) -> float | None:
     return None
 
 
+def extract_audio_channels(info: dict[str, Any]) -> int | None:
+    val = info.get("audio_channels")
+    if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
+        return val
+    return None
+
+
 def probe_audio_bitrate(path: str) -> float | None:
     """Probe actual audio bitrate in kbps from a downloaded file."""
     ffprobe_bin = shutil.which("ffprobe")
@@ -313,17 +322,23 @@ def probe_audio_bitrate(path: str) -> float | None:
             )
             if res.returncode == 0 and res.stdout:
                 data = json.loads(res.stdout)
-                raw_rate: Any = None
+                candidates: list[Any] = []
                 streams = data.get("streams")
                 if isinstance(streams, list) and streams and isinstance(streams[0], dict):
-                    raw_rate = streams[0].get("bit_rate")
-                if not raw_rate and isinstance(data.get("format"), dict):
-                    raw_rate = data["format"].get("bit_rate")
-                if raw_rate is not None:
-                    bps = float(raw_rate)
+                    candidates.append(streams[0].get("bit_rate"))
+                fmt = data.get("format")
+                if isinstance(fmt, dict):
+                    candidates.append(fmt.get("bit_rate"))
+                for raw_rate in candidates:
+                    if raw_rate is None:
+                        continue
+                    try:
+                        bps = float(raw_rate)
+                    except (ValueError, TypeError):
+                        continue
                     if math.isfinite(bps) and bps > 0:
                         return bps / 1000.0
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError):
             pass
 
     try:
@@ -349,19 +364,79 @@ def probe_audio_bitrate(path: str) -> float | None:
     return None
 
 
+def probe_audio_channels(path: str) -> int | None:
+    """Probe audio channel count from a downloaded file."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffprobe_bin:
+        try:
+            res = subprocess.run(
+                [
+                    ffprobe_bin,
+                    "-v", "error",
+                    "-select_streams", "a:0",
+                    "-show_entries", "stream=channels",
+                    "-of", "json",
+                    path,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout:
+                data = json.loads(res.stdout)
+                streams = data.get("streams")
+                if isinstance(streams, list) and streams and isinstance(streams[0], dict):
+                    channels = streams[0].get("channels")
+                    if isinstance(channels, int) and not isinstance(channels, bool) and channels >= 1:
+                        return channels
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    try:
+        res = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-i", path],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        stderr = res.stderr or ""
+        audio_line = re.search(r"Audio:[^\n]+", stderr)
+        if audio_line:
+            line = audio_line.group(0).lower()
+            if "mono" in line:
+                return 1
+            if "stereo" in line:
+                return 2
+    except OSError:
+        pass
+    return None
+
+
+def _clamp_opus_bitrate(
+    normalized_rate: str, target_kbps: float, channels: int | None
+) -> tuple[str, bool]:
+    effective_channels = channels if (channels is not None and channels >= 1) else 2
+    max_kbps = effective_channels * _OPUS_MAX_KBPS_PER_CHANNEL
+    if target_kbps > max_kbps:
+        return f"{max_kbps}k", True
+    return normalized_rate, False
+
+
 def decide_encoding(
     info: dict[str, Any],
     output_format: str = DEFAULT_OUTPUT_FORMAT,
     audio_bitrate: str = DEFAULT_AUDIO_BITRATE,
     *,
     source_kbps: float | None = None,
+    audio_channels: int | None = None,
 ) -> EncodingDecision:
+    normalized_bitrate = normalize_audio_bitrate(audio_bitrate)
     src_kbps = (
         source_kbps
         if source_kbps is not None
         else extract_source_bitrate_kbps(info)
     )
-    target_kbps = parse_bitrate_kbps(audio_bitrate)
+    target_kbps = parse_bitrate_kbps(normalized_bitrate)
     codec_label = "AAC" if output_format == "m4a" else output_format.upper()
 
     if stream_matches_format(info, output_format):
@@ -372,35 +447,57 @@ def decide_encoding(
                 True,
                 output_format,
                 "",
-                f"copying native stream; source bitrate unknown, requested {audio_bitrate} not verified",
+                f"copying native stream; source bitrate unknown, requested {normalized_bitrate} not verified",
             )
         if src_kbps > target_kbps * (1.0 + _BITRATE_VBR_TOLERANCE):
-            return EncodingDecision(
-                False,
-                output_format,
-                audio_bitrate,
-                f"re-encoding to {codec_label} {audio_bitrate}",
+            rate = normalized_bitrate
+            clamped = False
+            if output_format == "opus":
+                channels = (
+                    audio_channels
+                    if audio_channels is not None
+                    else extract_audio_channels(info)
+                )
+                rate, clamped = _clamp_opus_bitrate(rate, target_kbps, channels)
+            reason = (
+                f"re-encoding to {codec_label} {rate} (clamped from {normalized_bitrate} for libopus limit)"
+                if clamped
+                else f"re-encoding to {codec_label} {rate}"
             )
+            return EncodingDecision(False, output_format, rate, reason)
         if src_kbps < target_kbps * (1.0 - _BITRATE_VBR_TOLERANCE):
             return EncodingDecision(
                 True,
                 output_format,
                 "",
-                f"copying native stream; source (~{round(src_kbps)} kbps) is below requested {audio_bitrate}, skipping upsample",
+                f"copying native stream; source (~{round(src_kbps)} kbps) is below requested {normalized_bitrate}, skipping upsample",
             )
         return EncodingDecision(True, output_format, "", "copying stream")
 
-    rate = (
-        _DEFAULT_TRANSCODE_BITRATES[output_format]
-        if target_kbps is None
-        else audio_bitrate
+    if target_kbps is None:
+        rate = _DEFAULT_TRANSCODE_BITRATES[output_format]
+        return EncodingDecision(
+            False,
+            output_format,
+            rate,
+            f"transcoding to {codec_label} {rate}",
+        )
+
+    rate = normalized_bitrate
+    clamped = False
+    if output_format == "opus":
+        channels = (
+            audio_channels
+            if audio_channels is not None
+            else extract_audio_channels(info)
+        )
+        rate, clamped = _clamp_opus_bitrate(rate, target_kbps, channels)
+    reason = (
+        f"transcoding to {codec_label} {rate} (clamped from {normalized_bitrate} for libopus limit)"
+        if clamped
+        else f"transcoding to {codec_label} {rate}"
     )
-    return EncodingDecision(
-        False,
-        output_format,
-        rate,
-        f"transcoding to {codec_label} {rate}",
-    )
+    return EncodingDecision(False, output_format, rate, reason)
 
 
 def build_ffmpeg_cmd(
@@ -484,15 +581,28 @@ def download_track(
     headers: dict[str, str] = info.get("http_headers") or {}
     acodec = info.get("acodec") or "unknown"
     source_kbps = extract_source_bitrate_kbps(info)
-    needs_post_probe = (
+    audio_channels = extract_audio_channels(info)
+    target_kbps = parse_bitrate_kbps(audio_bitrate)
+    needs_bitrate_probe = (
         source_kbps is None
         and stream_matches_format(info, output_format)
-        and parse_bitrate_kbps(audio_bitrate) is not None
+        and target_kbps is not None
+    )
+    needs_channel_probe = (
+        output_format == "opus"
+        and audio_channels is None
+        and target_kbps is not None
+        and target_kbps > _OPUS_MAX_KBPS_PER_CHANNEL
+        and not stream_matches_format(info, output_format)
     )
     decision: EncodingDecision | None = None
-    if not needs_post_probe:
+    if not (needs_bitrate_probe or needs_channel_probe):
         decision = decide_encoding(
-            info, output_format, audio_bitrate, source_kbps=source_kbps
+            info,
+            output_format,
+            audio_bitrate,
+            source_kbps=source_kbps,
+            audio_channels=audio_channels,
         )
         print(_format_audio_status(acodec, source_kbps, decision))
 
@@ -515,9 +625,16 @@ def download_track(
             return TrackResult(sticky_artist, sticky_album, False)
 
         if decision is None:
-            source_kbps = probe_audio_bitrate(tmp_audio)
+            if needs_bitrate_probe:
+                source_kbps = probe_audio_bitrate(tmp_audio)
+            if needs_channel_probe:
+                audio_channels = probe_audio_channels(tmp_audio)
             decision = decide_encoding(
-                info, output_format, audio_bitrate, source_kbps=source_kbps
+                info,
+                output_format,
+                audio_bitrate,
+                source_kbps=source_kbps,
+                audio_channels=audio_channels,
             )
             print(_format_audio_status(acodec, source_kbps, decision))
 

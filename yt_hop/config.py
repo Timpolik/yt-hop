@@ -74,9 +74,14 @@ def _validate_audio_bitrate(value: Any) -> str:
     return f"{digits}{normalized_unit}"
 
 
+def normalize_audio_bitrate(value: Any) -> str:
+    """Validate and return canonical audio_bitrate ('auto', '128k', '1M', ...)."""
+    return _validate_audio_bitrate(value)
+
+
 def parse_bitrate_kbps(bitrate: str) -> float | None:
     """Return target bitrate in kbps, or None for 'auto'."""
-    normalized = _validate_audio_bitrate(bitrate)
+    normalized = normalize_audio_bitrate(bitrate)
     if normalized == "auto":
         return None
     if normalized.endswith("k"):
