@@ -345,6 +345,37 @@ class ConfigPersistenceAndFormattingTests(unittest.TestCase):
             self.assertIn("broken symlink", str(set_ctx.exception))
             self.assertTrue(broken_link.is_symlink())
 
+    def test_inaccessible_or_non_directory_config_parent_raises_config_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            file_parent = Path(tmpdir) / "not-a-dir"
+            file_parent.write_text("x", encoding="utf-8")
+            bad_cfg = file_parent / "config.toml"
+            with self.assertRaises(ConfigError) as enotdir_ctx:
+                load_config(bad_cfg)
+            self.assertIn("Cannot access config file", str(enotdir_ctx.exception))
+
+            if hasattr(os, "geteuid") and os.geteuid() != 0:
+                locked_dir = Path(tmpdir) / "locked"
+                locked_dir.mkdir()
+                (locked_dir / "yt-hop").mkdir()
+                (locked_dir / "yt-hop" / "config.toml").write_text(
+                    "connect_timeout = 9\n", encoding="utf-8"
+                )
+                os.chmod(locked_dir, 0o000)
+                try:
+                    with (
+                        patch.dict(
+                            os.environ,
+                            {"XDG_CONFIG_HOME": str(locked_dir)},
+                            clear=True,
+                        ),
+                        self.assertRaises(ConfigError) as perm_ctx,
+                    ):
+                        load_config()
+                    self.assertIn("Cannot access config file", str(perm_ctx.exception))
+                finally:
+                    os.chmod(locked_dir, 0o700)
+
     def test_help_and_list_formatting_include_all_keys(self) -> None:
         help_text = format_config_keys_help()
         with (

@@ -1,10 +1,12 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+import errno
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import tempfile
 import tomllib
 from types import MappingProxyType
@@ -412,7 +414,7 @@ def get_config_path(config_path: str | os.PathLike[str] | None = None) -> Path:
     """Resolve the active config.toml path (explicit path or XDG config home)."""
     if config_path is not None:
         raw = os.fspath(config_path)
-        if not raw.strip():
+        if not raw.strip() or "\x00" in raw:
             raise ConfigError("Config file path cannot be empty.")
         return Path(raw).expanduser()
 
@@ -474,6 +476,27 @@ def validate_overrides(overrides: Mapping[str, Any] | None) -> dict[str, Any]:
     return validated
 
 
+def _probe_config_file(path: Path) -> bool:
+    """Return True if path exists, False if absent; raise ConfigError on broken symlinks or OS access errors."""
+    try:
+        lstat = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise ConfigError(f"Cannot access config file {path}: {exc}") from exc
+
+    if stat.S_ISLNK(lstat.st_mode):
+        try:
+            os.stat(path)
+        except FileNotFoundError as exc:
+            raise ConfigError(f"Config file is a broken symlink: {path}") from exc
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ConfigError(f"Config file is a broken symlink: {path}") from exc
+            raise ConfigError(f"Cannot access config file {path}: {exc}") from exc
+    return True
+
+
 def load_config(
     config_path: str | os.PathLike[str] | None = None,
     *,
@@ -483,10 +506,7 @@ def load_config(
     explicit = config_path is not None
     path = get_config_path(config_path)
 
-    if path.is_symlink() and not path.exists():
-        raise ConfigError(f"Config file is a broken symlink: {path}")
-
-    if path.exists():
+    if _probe_config_file(path):
         exists = True
         file_overrides = _read_config_file(path)
     else:
@@ -601,10 +621,7 @@ def set_config_value(
         key, raw_values, strip_separator=strip_separator
     )
     path = get_config_path(config_path)
-    if path.is_symlink() and not path.exists():
-        raise ConfigError(f"Config file is a broken symlink: {path}")
-
-    existing = _read_config_file(path) if path.exists() else {}
+    existing = _read_config_file(path) if _probe_config_file(path) else {}
     existing[key] = parsed_value
     _write_atomic_text(path, format_config_toml(existing))
     return path, parsed_value

@@ -735,17 +735,50 @@ class ConfigCliTests(_IsolatedConfigTestCase):
     def test_non_directory_output_dir_fails_before_deps(self) -> None:
         not_a_dir = Path(self._tmpdir.name) / "existing_file"
         not_a_dir.write_text("x", encoding="utf-8")
-        stderr = io.StringIO()
-        with (
-            patch("yt_hop.cli.check_dependencies") as mock_check,
-            contextlib.redirect_stderr(stderr),
+        broken_link = Path(self._tmpdir.name) / "broken_output_link"
+        broken_link.symlink_to(Path(self._tmpdir.name) / "missing_target")
+
+        for bad_path, expected_msg in (
+            (not_a_dir, "not a directory"),
+            (not_a_dir / "nested", "not a directory"),
+            (broken_link, "Broken symbolic link"),
+            (broken_link / "nested", "Broken symbolic link"),
         ):
-            rc = cli.main(
-                ["-o", str(not_a_dir), "https://www.youtube.com/watch?v=abc123"]
-            )
-        self.assertEqual(rc, 1)
-        self.assertIn("not a directory", stderr.getvalue())
-        mock_check.assert_not_called()
+            stderr = io.StringIO()
+            with (
+                self.subTest(bad_path=bad_path),
+                patch("yt_hop.cli.check_dependencies") as mock_check,
+                contextlib.redirect_stderr(stderr),
+            ):
+                rc = cli.main(
+                    ["-o", str(bad_path), "https://www.youtube.com/watch?v=abc123"]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn(expected_msg, stderr.getvalue())
+            mock_check.assert_not_called()
+
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            locked = Path(self._tmpdir.name) / "locked_out"
+            locked.mkdir()
+            os.chmod(locked, 0o000)
+            try:
+                stderr = io.StringIO()
+                with (
+                    patch("yt_hop.cli.check_dependencies") as mock_check,
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    rc = cli.main(
+                        [
+                            "-o",
+                            str(locked / "sub"),
+                            "https://www.youtube.com/watch?v=abc123",
+                        ]
+                    )
+                self.assertEqual(rc, 1)
+                self.assertIn("Cannot access output directory", stderr.getvalue())
+                mock_check.assert_not_called()
+            finally:
+                os.chmod(locked, 0o700)
 
 
 if __name__ == "__main__":

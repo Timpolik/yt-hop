@@ -1,5 +1,9 @@
 import argparse
 from collections.abc import Sequence
+import errno
+import os
+from pathlib import Path
+import stat
 import subprocess
 import sys
 
@@ -408,6 +412,40 @@ def _run_config_command(config_argv: Sequence[str]) -> int:
     return 1
 
 
+def _validate_output_dir_path(path: Path) -> None:
+    """Validate that output_dir (or its nearest existing ancestor) is an accessible directory."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        try:
+            lst = os.lstat(path)
+        except FileNotFoundError:
+            lst = None
+        if lst is not None and stat.S_ISLNK(lst.st_mode):
+            raise OSError(errno.ENOENT, "Broken symbolic link", os.fspath(path))
+        for parent in path.parents:
+            try:
+                pst = os.stat(parent)
+            except FileNotFoundError:
+                try:
+                    plst = os.lstat(parent)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(plst.st_mode):
+                    raise OSError(
+                        errno.ENOENT, "Broken symbolic link", os.fspath(parent)
+                    )
+                continue
+            if not stat.S_ISDIR(pst.st_mode):
+                raise NotADirectoryError(
+                    errno.ENOTDIR, "Not a directory", os.fspath(parent)
+                )
+            break
+        return
+    if not stat.S_ISDIR(st.st_mode):
+        raise NotADirectoryError(errno.ENOTDIR, "Not a directory", os.fspath(path))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
@@ -443,12 +481,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         config = loaded_config.config
         output_dir_path = config.output_dir_path
         try:
-            if output_dir_path.exists() and not output_dir_path.is_dir():
-                print(
-                    f"Error: Output directory path is not a directory: {output_dir_path}",
-                    file=sys.stderr,
-                )
-                return 1
+            _validate_output_dir_path(output_dir_path)
+        except NotADirectoryError:
+            print(
+                f"Error: Output directory path is not a directory: {output_dir_path}",
+                file=sys.stderr,
+            )
+            return 1
         except OSError as exc:
             print(
                 f"Error: Cannot access output directory {output_dir_path}: {exc}",
