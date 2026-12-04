@@ -276,6 +276,46 @@ class ConfigPersistenceAndFormattingTests(unittest.TestCase):
                 set_config_value("connect_timeout", ["5"], config_path=cfg)
             self.assertEqual(cfg.read_text(encoding="utf-8"), original)
 
+    def test_toml_serialization_escapes_del_control_char(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Path(tmpdir) / "config.toml"
+            set_config_value("output_dir", ["~/Music/A\x7fB"], config_path=cfg)
+            set_config_value("yt_dlp_args", ["--", "--note", "x\x7fy"], config_path=cfg)
+            loaded = load_config(cfg)
+
+        self.assertEqual(loaded.config.output_dir, "~/Music/A\x7fB")
+        self.assertEqual(loaded.config.yt_dlp_args, ("--note", "x\x7fy"))
+
+    def test_symlink_is_preserved_on_write_and_broken_symlink_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dotfiles_dir = Path(tmpdir) / "dotfiles"
+            xdg_dir = Path(tmpdir) / "xdg" / "yt-hop"
+            dotfiles_dir.mkdir(parents=True)
+            xdg_dir.mkdir(parents=True)
+            real_cfg = dotfiles_dir / "config.toml"
+            real_cfg.write_text("connect_timeout = 2\n", encoding="utf-8")
+            link_cfg = xdg_dir / "config.toml"
+            link_cfg.symlink_to(real_cfg)
+
+            set_config_value("connect_timeout", ["7"], config_path=link_cfg)
+            self.assertTrue(link_cfg.is_symlink())
+            self.assertEqual(link_cfg.resolve(), real_cfg.resolve())
+            self.assertEqual(load_config(link_cfg).config.connect_timeout, 7)
+
+            unset_config_value("connect_timeout", config_path=link_cfg)
+            self.assertTrue(link_cfg.is_symlink())
+            self.assertEqual(load_config(link_cfg).source_for("connect_timeout"), "default")
+
+            broken_link = Path(tmpdir) / "broken.toml"
+            broken_link.symlink_to(Path(tmpdir) / "does-not-exist.toml")
+            with self.assertRaises(ConfigError) as load_ctx:
+                load_config(broken_link)
+            self.assertIn("broken symlink", str(load_ctx.exception))
+            with self.assertRaises(ConfigError) as set_ctx:
+                set_config_value("connect_timeout", ["4"], config_path=broken_link)
+            self.assertIn("broken symlink", str(set_ctx.exception))
+            self.assertTrue(broken_link.is_symlink())
+
     def test_help_and_list_formatting_include_all_keys(self) -> None:
         help_text = format_config_keys_help()
         with (

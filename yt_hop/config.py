@@ -461,6 +461,9 @@ def load_config(
     explicit = config_path is not None
     path = get_config_path(config_path)
 
+    if path.is_symlink() and not path.exists():
+        raise ConfigError(f"Config file is a broken symlink: {path}")
+
     if path.exists():
         exists = True
         file_overrides = _read_config_file(path)
@@ -484,15 +487,19 @@ def load_config(
     )
 
 
+def _format_toml_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
 def _format_toml_value(value: Any) -> str:
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return _format_toml_string(value)
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
     if isinstance(value, (list, tuple)):
-        items = ", ".join(json.dumps(item, ensure_ascii=False) for item in value)
+        items = ", ".join(_format_toml_string(item) for item in value)
         return f"[{items}]"
     raise TypeError(f"Unsupported TOML value type: {type(value).__name__}")
 
@@ -517,21 +524,22 @@ def format_config_toml(overrides: Mapping[str, Any] | None = None) -> str:
 
 
 def _write_atomic_text(path: Path, content: str) -> None:
+    target = path.resolve() if path.is_symlink() else path
     tmp_path: Path | None = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
+            dir=target.parent,
+            prefix=f".{target.name}.",
             suffix=".tmp",
             delete=False,
         ) as tmp_file:
             tmp_path = Path(tmp_file.name)
             tmp_file.write(content)
             tmp_file.flush()
-        os.replace(tmp_path, path)
+        os.replace(tmp_path, target)
     except OSError as exc:
         if tmp_path is not None:
             try:
@@ -551,6 +559,8 @@ def set_config_value(
     spec = get_key_spec(key)
     parsed_value = spec.parse_cli(raw_values)
     path = get_config_path(config_path)
+    if path.is_symlink() and not path.exists():
+        raise ConfigError(f"Config file is a broken symlink: {path}")
 
     existing = _read_config_file(path) if path.exists() else {}
     existing[key] = parsed_value
