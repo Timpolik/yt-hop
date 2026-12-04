@@ -13,6 +13,7 @@ from yt_hop.config import (
     format_config_value,
     get_key_spec,
     load_config,
+    parse_config_cli_value,
     set_config_value,
     unset_config_value,
     validate_overrides,
@@ -296,7 +297,10 @@ def _has_set_help_flag(raw_values: Sequence[str]) -> bool:
         if tok == "--":
             return False
         if tok == "--config":
-            idx += 2
+            if idx + 1 < len(tokens) and not tokens[idx + 1].startswith("-"):
+                idx += 2
+            else:
+                idx += 1
             continue
         if tok.startswith("--config="):
             idx += 1
@@ -319,10 +323,10 @@ def _extract_set_config_flag(
     while idx < len(tokens):
         tok = tokens[idx]
         if tok == "--":
-            kept.extend(tokens[idx:])
+            kept.extend(tokens[idx + 1 :])
             break
         if tok == "--config":
-            if idx + 1 >= len(tokens):
+            if idx + 1 >= len(tokens) or tokens[idx + 1].startswith("-"):
                 raise ConfigError("argument --config: expected one argument")
             config_path = tokens[idx + 1]
             idx += 2
@@ -371,12 +375,17 @@ def _run_config_command(config_argv: Sequence[str]) -> int:
                     value_tokens, config_path = _extract_set_config_flag(
                         args.value, config_path
                     )
-                spec.parse_cli(value_tokens)
+                parse_config_cli_value(
+                    args.key, value_tokens, strip_separator=False
+                )
             except ConfigError as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 return 2
             path, saved_val = set_config_value(
-                args.key, value_tokens, config_path=config_path
+                args.key,
+                value_tokens,
+                config_path=config_path,
+                strip_separator=False,
             )
             print(f"Set {args.key} = {spec.format_list(saved_val)} in {path}")
             return 0

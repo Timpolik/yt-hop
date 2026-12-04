@@ -162,6 +162,7 @@ class ConfigValidationTests(unittest.TestCase):
             "chunk_size_mib = false\n",
             'yt_dlp_args = "--proxy http://localhost:8080"\n',
             "yt_dlp_args = [123]\n",
+            'yt_dlp_args = ["--proxy", "http://localhost:8080", "--"]\n',
         ]
         for snippet in bad_snippets:
             with self.subTest(snippet=snippet), tempfile.TemporaryDirectory() as tmpdir:
@@ -266,6 +267,14 @@ class ConfigPersistenceAndFormattingTests(unittest.TestCase):
             _, empty_val = set_config_value("yt_dlp_args", [""], config_path=cfg)
             self.assertEqual(empty_val, ())
             self.assertEqual(format_config_value("yt_dlp_args", empty_val), "")
+
+            with self.assertRaises(ConfigError) as sep_ctx:
+                set_config_value(
+                    "yt_dlp_args",
+                    ["-- --proxy http://127.0.0.1:8080"],
+                    config_path=cfg,
+                )
+            self.assertIn("'--'", str(sep_ctx.exception))
 
     def test_set_rejects_broken_existing_file_without_clobbering(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

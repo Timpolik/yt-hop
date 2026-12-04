@@ -146,6 +146,11 @@ def _validate_yt_dlp_args(value: Any) -> tuple[str, ...]:
             raise ConfigError(
                 "Invalid value for 'yt_dlp_args': every element must be a valid string."
             )
+        if item == "--":
+            raise ConfigError(
+                "Invalid value for 'yt_dlp_args': '--' cannot be included because "
+                "yt-hop appends extraction flags and '--' before the URL."
+            )
         _reject_invalid_utf8("yt_dlp_args", item)
         cleaned.append(item)
     return tuple(cleaned)
@@ -159,7 +164,7 @@ def _strip_leading_separator(raw_values: Sequence[str]) -> list[str]:
 
 
 def _extract_single_cli_value(key: str, raw_values: Sequence[str]) -> str:
-    values = _strip_leading_separator(raw_values)
+    values = list(raw_values)
     if not values:
         raise ConfigError(f"Missing value for '{key}'.")
     if len(values) > 1:
@@ -195,7 +200,7 @@ def _parse_cli_positive_int(
 
 
 def _parse_cli_yt_dlp_args(raw_values: Sequence[str]) -> tuple[str, ...]:
-    values = _strip_leading_separator(raw_values)
+    values = list(raw_values)
     if not values:
         raise ConfigError(
             "Missing value for 'yt_dlp_args'. Pass a quoted argument string, "
@@ -568,15 +573,33 @@ def _write_atomic_text(path: Path, content: str) -> None:
         raise
 
 
+def parse_config_cli_value(
+    key: str,
+    raw_values: Sequence[str],
+    *,
+    strip_separator: bool = True,
+) -> Any:
+    """Parse and validate CLI value token(s) for a configuration key."""
+    spec = get_key_spec(key)
+    tokens = (
+        _strip_leading_separator(raw_values)
+        if strip_separator
+        else list(raw_values)
+    )
+    return spec.parse_cli(tokens)
+
+
 def set_config_value(
     key: str,
     raw_values: Sequence[str],
     *,
     config_path: str | os.PathLike[str] | None = None,
+    strip_separator: bool = True,
 ) -> tuple[Path, Any]:
     """Validate and persist a configuration key to config.toml."""
-    spec = get_key_spec(key)
-    parsed_value = spec.parse_cli(raw_values)
+    parsed_value = parse_config_cli_value(
+        key, raw_values, strip_separator=strip_separator
+    )
     path = get_config_path(config_path)
     if path.is_symlink() and not path.exists():
         raise ConfigError(f"Config file is a broken symlink: {path}")

@@ -326,6 +326,8 @@ class ConfigCliTests(_IsolatedConfigTestCase):
             ["config", "set", "output_dir", "-h"],
             ["config", "set", "yt_dlp_args", "--help"],
             ["config", "set", "connect_timeout", "5", "--help"],
+            ["config", "set", "output_dir", "~/Music", "--config", "--help"],
+            ["config", "set", "output_dir", "--config", "-h"],
         ):
             stdout = io.StringIO()
             with (
@@ -362,6 +364,58 @@ class ConfigCliTests(_IsolatedConfigTestCase):
             'yt_dlp_args = ["--config", "/etc/yt-dlp.conf"]',
             self.xdg_config_file.read_text(encoding="utf-8"),
         )
+
+        # Literal `--` after `--` is not double-stripped for scalar keys
+        stdout = io.StringIO()
+        with (
+            patch("yt_hop.cli.check_dependencies"),
+            contextlib.redirect_stdout(stdout),
+        ):
+            rc = cli.main(["config", "set", "output_dir", "--", "--"])
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            'output_dir = "--"',
+            self.xdg_config_file.read_text(encoding="utf-8"),
+        )
+
+        # Mid-list `--` separator is consumed instead of leaking into yt_dlp_args
+        stdout = io.StringIO()
+        with (
+            patch("yt_hop.cli.check_dependencies"),
+            contextlib.redirect_stdout(stdout),
+        ):
+            rc = cli.main(
+                [
+                    "config",
+                    "set",
+                    "yt_dlp_args",
+                    "--proxy",
+                    "http://127.0.0.1:8080",
+                    "--",
+                    "--config",
+                    "/etc/yt-dlp.conf",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            'yt_dlp_args = ["--proxy", "http://127.0.0.1:8080", "--config", "/etc/yt-dlp.conf"]',
+            self.xdg_config_file.read_text(encoding="utf-8"),
+        )
+
+        # Literal `--` cannot be persisted inside yt_dlp_args
+        for bad_argv in (
+            ["config", "set", "yt_dlp_args", "--", "--"],
+            ["config", "set", "yt_dlp_args", "-- --proxy http://127.0.0.1:8080"],
+        ):
+            stderr = io.StringIO()
+            with (
+                self.subTest(bad_argv=bad_argv),
+                patch("yt_hop.cli.check_dependencies"),
+                contextlib.redirect_stderr(stderr),
+            ):
+                rc_bad = cli.main(bad_argv)
+            self.assertEqual(rc_bad, 2)
+            self.assertIn("'--'", stderr.getvalue())
 
     def test_config_subcommands_run_without_download_dependencies(self) -> None:
         with patch("yt_hop.cli.check_dependencies") as mock_check:
@@ -514,13 +568,27 @@ class ConfigCliTests(_IsolatedConfigTestCase):
                 stdout.getvalue().strip(), "--config-locations /etc/yt-dlp.conf"
             )
 
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                rc_missing_path = cli.main(
-                    ["config", "set", "output_dir", "~/Custom", "--config"]
-                )
-            self.assertEqual(rc_missing_path, 2)
-            self.assertIn("--config", stderr.getvalue())
+            for bad_cfg_argv in (
+                ["config", "set", "output_dir", "~/Custom", "--config"],
+                [
+                    "config",
+                    "set",
+                    "yt_dlp_args",
+                    "--config",
+                    "--proxy",
+                    "socks5://127.0.0.1:1080",
+                ],
+            ):
+                stderr = io.StringIO()
+                with (
+                    self.subTest(bad_cfg_argv=bad_cfg_argv),
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    rc_missing_path = cli.main(bad_cfg_argv)
+                self.assertEqual(rc_missing_path, 2)
+                self.assertIn("--config", stderr.getvalue())
+            self.assertFalse(Path("--proxy").exists())
+            self.assertFalse(Path("--help").exists())
             mock_check.assert_not_called()
 
     def test_invalid_config_key_and_value_fail_cleanly(self) -> None:
