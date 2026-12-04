@@ -1,5 +1,3 @@
-from collections.abc import Sequence
-from dataclasses import dataclass
 import json
 import math
 import os
@@ -10,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from yt_hop.config import (
@@ -116,9 +116,12 @@ def _has_youtube_extractor_args(yt_dlp_cmd: Sequence[str]) -> bool:
             val = args[idx + 1]
         elif arg.startswith("--extractor-args="):
             val = arg.split("=", 1)[1]
-        if val is not None and ":" in val:
-            if val.split(":", 1)[0].strip().lower() == "youtube":
-                return True
+        if (
+            val is not None
+            and ":" in val
+            and val.split(":", 1)[0].strip().lower() == "youtube"
+        ):
+            return True
     return False
 
 

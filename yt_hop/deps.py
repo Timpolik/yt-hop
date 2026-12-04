@@ -1,9 +1,9 @@
-from collections.abc import Sequence
-from dataclasses import dataclass, field
 import importlib.machinery
 import importlib.util
 import shutil
 import sys
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 DOWNLOAD_TOOLS: tuple[str, ...] = ("yt-dlp", "curl", "ffmpeg", "js-runtime")
 JS_RUNTIMES: tuple[str, ...] = ("deno", "node")

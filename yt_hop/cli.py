@@ -1,11 +1,11 @@
 import argparse
-from collections.abc import Sequence
 import errno
 import os
-from pathlib import Path
 import stat
 import subprocess
 import sys
+from collections.abc import Sequence
+from pathlib import Path
 
 from yt_hop import __version__
 from yt_hop.config import (
