@@ -19,7 +19,7 @@ DEFAULT_CONNECT_TIMEOUT = 2
 DEFAULT_CHUNK_SIZE_MIB = 10
 DEFAULT_YT_DLP_ARGS: tuple[str, ...] = ()
 
-_BITRATE_RE = re.compile(r"^([1-9]\d*)([kKmM])$")
+_BITRATE_RE = re.compile(r"^([1-9][0-9]*)([kKmM])$")
 
 
 class ConfigError(ValueError):

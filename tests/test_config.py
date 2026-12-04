@@ -154,6 +154,7 @@ class ConfigValidationTests(unittest.TestCase):
             'output_format = "flac"\n',
             'audio_bitrate = "128"\n',
             'audio_bitrate = "0k"\n',
+            'audio_bitrate = "1２８k"\n',
             'audio_bitrate = "fast"\n',
             'cookies_from_browser = "--exec rm"\n',
             "connect_timeout = 0\n",
