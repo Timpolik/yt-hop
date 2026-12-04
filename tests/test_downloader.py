@@ -341,6 +341,43 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
         self.assertEqual(mock_co_override.call_count, 1)
         self.assertNotIn("youtube:player_client=visionos", mock_co_override.call_args.args[0])
 
+    def test_fetch_track_info_skips_visionos_when_cookies_enabled(self) -> None:
+        payload = json.dumps({"url": "https://rr1---sn-aaa.googlevideo.com/v", "acodec": "mp4a.40.2"})
+        for extra in (
+            ["--cookies-from-browser", "firefox"],
+            ["--cookies-from-browser=firefox"],
+            ["--cookies", "/tmp/cookies.txt"],
+            ["--cookies=/tmp/cookies.txt"],
+        ):
+            with (
+                self.subTest(extra=extra),
+                patch("yt_hop.downloader.subprocess.check_output", return_value=payload) as mock_co,
+            ):
+                info = downloader.fetch_track_info(
+                    "https://music.youtube.com/watch?v=abc",
+                    yt_dlp_cmd=["/usr/bin/yt-dlp", *extra],
+                )
+            self.assertIsNotNone(info)
+            self.assertEqual(mock_co.call_count, 1)
+            self.assertNotIn("youtube:player_client=visionos", mock_co.call_args.args[0])
+
+        # Negated cookie flags still try visionos first
+        for negated in (
+            ["--cookies-from-browser", "firefox", "--no-cookies-from-browser"],
+            ["--cookies", "/tmp/cookies.txt", "--no-cookies"],
+        ):
+            with (
+                self.subTest(negated=negated),
+                patch("yt_hop.downloader.subprocess.check_output", return_value=payload) as mock_co,
+            ):
+                info = downloader.fetch_track_info(
+                    "https://www.youtube.com/watch?v=abc",
+                    yt_dlp_cmd=["/usr/bin/yt-dlp", *negated],
+                )
+            self.assertIsNotNone(info)
+            self.assertEqual(mock_co.call_count, 1)
+            self.assertIn("youtube:player_client=visionos", mock_co.call_args.args[0])
+
     def test_probe_audio_bitrate_prefers_ffprobe_and_falls_back_to_ffmpeg(self) -> None:
         ffprobe_json = json.dumps({"streams": [{"bit_rate": "192000"}], "format": {}})
         with (

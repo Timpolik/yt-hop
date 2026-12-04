@@ -117,6 +117,23 @@ def _has_player_client_override(yt_dlp_cmd: Sequence[str]) -> bool:
     return False
 
 
+def _has_cookie_override(yt_dlp_cmd: Sequence[str]) -> bool:
+    has_browser = False
+    has_file = False
+    for arg in yt_dlp_cmd:
+        if arg == "--cookies-from-browser" or arg.startswith(
+            "--cookies-from-browser="
+        ):
+            has_browser = True
+        elif arg == "--no-cookies-from-browser":
+            has_browser = False
+        elif arg == "--cookies" or arg.startswith("--cookies="):
+            has_file = True
+        elif arg == "--no-cookies":
+            has_file = False
+    return has_browser or has_file
+
+
 def fetch_track_info(
     video_url: str,
     yt_dlp_cmd: Sequence[str] | None = None,
@@ -125,7 +142,7 @@ def fetch_track_info(
 ) -> dict[str, Any] | None:
     base_yt_dlp = list(yt_dlp_cmd) if yt_dlp_cmd is not None else build_yt_dlp_cmd()
     fmt_selector = get_format_selector(output_format)
-    if _has_player_client_override(base_yt_dlp):
+    if _has_player_client_override(base_yt_dlp) or _has_cookie_override(base_yt_dlp):
         attempts = [base_yt_dlp]
     else:
         attempts = [
