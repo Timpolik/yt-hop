@@ -194,6 +194,25 @@ def parse_content_range(hdr_path: str) -> tuple[int, int, int | None] | None:
     return int(start_s), int(end_s), total
 
 
+def _extract_proxy_arg(args: Sequence[str]) -> str | None:
+    """Return the last --proxy value specified in yt-dlp args, or None if unset."""
+    tokens = list(args)
+    proxy: str | None = None
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            break
+        if tok == "--proxy" and idx + 1 < len(tokens):
+            proxy = tokens[idx + 1]
+            idx += 2
+            continue
+        if tok.startswith("--proxy="):
+            proxy = tok.split("=", 1)[1]
+        idx += 1
+    return proxy
+
+
 def download_chunked(
     url: str,
     dest: str,
@@ -202,9 +221,11 @@ def download_chunked(
     *,
     chunk_size: int | None = None,
     connect_timeout: int | None = None,
+    proxy: str | None = None,
 ) -> bool:
     effective_chunk_size = CHUNK_SIZE if chunk_size is None else chunk_size
     effective_timeout = CONNECT_TIMEOUT if connect_timeout is None else connect_timeout
+    proxy_args: list[str] = ["--proxy", proxy] if proxy is not None else []
 
     header_args: list[str] = []
     for k, v in headers.items():
@@ -226,6 +247,7 @@ def download_chunked(
                 [
                     "curl", "-4", "-fL",
                     "--connect-timeout", str(effective_timeout),
+                    *proxy_args,
                     "-r", f"{start}-{end}",
                     *header_args,
                     "-D", hdr_path,
@@ -613,6 +635,9 @@ def download_track(
     connect_timeout = (
         config.connect_timeout if config is not None else CONNECT_TIMEOUT
     )
+    proxy = _extract_proxy_arg(config.yt_dlp_args) if config is not None else None
+    if proxy is None and yt_dlp_cmd is not None:
+        proxy = _extract_proxy_arg(yt_dlp_cmd)
 
     print(f"\nFetching info for: {video_url}")
     info = fetch_track_info(
@@ -671,6 +696,7 @@ def download_track(
                 tmpdir,
                 chunk_size=chunk_size,
                 connect_timeout=connect_timeout,
+                proxy=proxy,
             ):
                 break
         else:

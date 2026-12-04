@@ -713,6 +713,52 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
             cmd = mock_run.call_args.args[0]
             self.assertEqual(cmd[cmd.index("--connect-timeout") + 1], "7")
             self.assertEqual(cmd[cmd.index("-r") + 1], "0-1023")
+            self.assertNotIn("--proxy", cmd)
+
+            with patch("yt_hop.downloader.subprocess.run", side_effect=fake_curl) as mock_proxy_run:
+                ok_proxy = downloader.download_chunked(
+                    "https://rr1---sn-aaa.googlevideo.com/v",
+                    dest,
+                    {},
+                    tmpdir,
+                    chunk_size=1024,
+                    connect_timeout=7,
+                    proxy="socks5://127.0.0.1:1080",
+                )
+            self.assertTrue(ok_proxy)
+            proxy_cmd = mock_proxy_run.call_args.args[0]
+            self.assertEqual(
+                proxy_cmd[proxy_cmd.index("--proxy") + 1], "socks5://127.0.0.1:1080"
+            )
+
+    def test_download_track_forwards_yt_dlp_proxy_to_download_chunked(self) -> None:
+        info = {
+            "url": "https://rr1---sn-aaa.googlevideo.com/v",
+            "acodec": "mp4a.40.2",
+            "abr": 128.0,
+            "title": "Song",
+        }
+        for yt_args, expected_proxy in (
+            (("--proxy", "socks5://127.0.0.1:1080"), "socks5://127.0.0.1:1080"),
+            (("--proxy=http://127.0.0.1:8080",), "http://127.0.0.1:8080"),
+            (("--proxy", "http://a:1", "--proxy", ""), ""),
+            (("--geo-verification-proxy", "http://geo:8080"), None),
+        ):
+            stdout = io.StringIO()
+            with self.subTest(yt_args=yt_args), tempfile.TemporaryDirectory() as tmpdir:
+                cfg = Config(output_dir=tmpdir, yt_dlp_args=yt_args)
+                with (
+                    patch("yt_hop.downloader.fetch_track_info", return_value=info),
+                    patch("yt_hop.downloader.download_chunked", return_value=True) as mock_dl,
+                    patch("builtins.input", side_effect=["Song", "Artist", "Album"]),
+                    patch("yt_hop.downloader.subprocess.run"),
+                    contextlib.redirect_stdout(stdout),
+                ):
+                    result = downloader.download_track(
+                        "https://www.youtube.com/watch?v=ok", config=cfg
+                    )
+                self.assertTrue(result.succeeded)
+                self.assertEqual(mock_dl.call_args.kwargs["proxy"], expected_proxy)
 
     def test_download_track_uses_config_and_probes_missing_bitrate_after_download(self) -> None:
         info = {
