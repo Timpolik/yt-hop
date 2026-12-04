@@ -1,15 +1,33 @@
 import contextlib
 import io
+import os
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from yt_hop import __version__, cli
+from yt_hop.config import CONFIG_KEY_NAMES, Config
 from yt_hop.deps import MissingDependenciesError, ResolvedDependencies
 from yt_hop.downloader import TrackResult
 
 
-class CliFlagTests(unittest.TestCase):
+class _IsolatedConfigTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self._env_patch = patch.dict(
+            os.environ, {"XDG_CONFIG_HOME": self._tmpdir.name}, clear=False
+        )
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
+        self.xdg_config_file = (
+            Path(self._tmpdir.name) / "yt-hop" / "config.toml"
+        )
+
+
+class CliFlagTests(_IsolatedConfigTestCase):
     def test_help_exits_zero_without_checking_dependencies(self) -> None:
         for flag in ("-h", "--help"):
             stdout = io.StringIO()
@@ -24,6 +42,12 @@ class CliFlagTests(unittest.TestCase):
             mock_check.assert_not_called()
             text = stdout.getvalue()
             self.assertIn("usage: yt-hop", text)
+            self.assertIn("--output-dir", text)
+            self.assertIn("--format", text)
+            self.assertIn("--bitrate", text)
+            self.assertIn("--cookies-from-browser", text)
+            self.assertIn("--config", text)
+            self.assertIn("yt-hop config", text)
             self.assertIn("examples:", text)
             self.assertIn("exit codes:", text)
             self.assertIn("130", text)
@@ -55,7 +79,7 @@ class CliFlagTests(unittest.TestCase):
         self.assertIn("URL", stderr.getvalue())
 
 
-class CliRuntimeBehaviorTests(unittest.TestCase):
+class CliRuntimeBehaviorTests(_IsolatedConfigTestCase):
     def test_missing_dependencies_exits_1_before_network_calls(self) -> None:
         stderr = io.StringIO()
         with (
@@ -110,7 +134,7 @@ class CliRuntimeBehaviorTests(unittest.TestCase):
         self.assertEqual(rc, 130)
         self.assertIn("Cancelled.", stderr.getvalue())
 
-    def test_single_track_dispatches_resolved_yt_dlp_cmd(self) -> None:
+    def test_single_track_dispatches_resolved_yt_dlp_cmd_and_default_config(self) -> None:
         resolved = ResolvedDependencies(
             yt_dlp=("/venv/bin/python", "-P", "-m", "yt_dlp"),
             js_runtime="deno",
@@ -140,6 +164,7 @@ class CliRuntimeBehaviorTests(unittest.TestCase):
                 "--remote-components",
                 "ejs:github",
             ],
+            config=Config(),
         )
 
     def test_single_track_failure_returns_1(self) -> None:
@@ -210,7 +235,7 @@ class CliRuntimeBehaviorTests(unittest.TestCase):
         )
         self.assertEqual(
             mock_download.call_args_list[0].kwargs,
-            {"yt_dlp_cmd": expected_cmd},
+            {"yt_dlp_cmd": expected_cmd, "config": Config()},
         )
 
     def test_playlist_partial_failure_returns_0_and_all_failed_returns_1(self) -> None:
@@ -270,6 +295,234 @@ class CliRuntimeBehaviorTests(unittest.TestCase):
 
         self.assertEqual(rc, 1)
         self.assertIn("Failed to fetch playlist", stderr.getvalue())
+
+
+class ConfigCliTests(_IsolatedConfigTestCase):
+    def test_config_help_exposes_all_keys_without_checking_dependencies(self) -> None:
+        for argv in (
+            ["config", "--help"],
+            ["config", "list", "--help"],
+            ["config", "get", "--help"],
+            ["config", "set", "--help"],
+            ["config", "unset", "--help"],
+        ):
+            stdout = io.StringIO()
+            with (
+                self.subTest(argv=argv),
+                patch("yt_hop.cli.check_dependencies") as mock_check,
+                contextlib.redirect_stdout(stdout),
+            ):
+                rc = cli.main(argv)
+
+            self.assertEqual(rc, 0)
+            mock_check.assert_not_called()
+            text = stdout.getvalue()
+            for key in CONFIG_KEY_NAMES:
+                self.assertIn(key, text)
+
+    def test_config_subcommands_run_without_download_dependencies(self) -> None:
+        with patch("yt_hop.cli.check_dependencies") as mock_check:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["config", "list"]), 0)
+            self.assertIn("[default]", out.getvalue())
+            self.assertIn("not created yet", out.getvalue())
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(
+                    cli.main(["config", "set", "output_dir", "~/Μουσική/Yt-Hop"]), 0
+                )
+            self.assertIn("Set output_dir", out.getvalue())
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(
+                    cli.main(
+                        [
+                            "config",
+                            "set",
+                            "yt_dlp_args",
+                            "--proxy socks5://127.0.0.1:1080",
+                        ]
+                    ),
+                    0,
+                )
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["config", "get", "output_dir"]), 0)
+            self.assertEqual(out.getvalue().strip(), "~/Μουσική/Yt-Hop")
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["config", "get", "yt_dlp_args"]), 0)
+            self.assertEqual(
+                out.getvalue().strip(), "--proxy socks5://127.0.0.1:1080"
+            )
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["config", "list"]), 0)
+            list_out = out.getvalue()
+            self.assertIn("[config]", list_out)
+            self.assertIn("[default]", list_out)
+            self.assertIn("exists", list_out)
+
+            # sshd_config style: overridden keys uncommented, default keys commented
+            toml_text = self.xdg_config_file.read_text(encoding="utf-8")
+            self.assertIn('output_dir = "~/Μουσική/Yt-Hop"', toml_text)
+            self.assertIn('# output_format = "m4a"', toml_text)
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["config", "unset", "output_dir"]), 0)
+            self.assertIn("Unset output_dir", out.getvalue())
+            self.assertIn(
+                '# output_dir = "~/Music/Yt-Hop"',
+                self.xdg_config_file.read_text(encoding="utf-8"),
+            )
+
+            mock_check.assert_not_called()
+
+    def test_config_flag_accepted_before_or_after_config_subcommand(self) -> None:
+        custom = Path(self._tmpdir.name) / "alt.toml"
+        with patch("yt_hop.cli.check_dependencies") as mock_check:
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(
+                    cli.main(
+                        ["--config", str(custom), "config", "set", "output_format", "opus"]
+                    ),
+                    0,
+                )
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(
+                    cli.main(["config", "get", "output_format", "--config", str(custom)]),
+                    0,
+                )
+            self.assertEqual(stdout.getvalue().strip(), "opus")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(
+                    cli.main(["config", f"--config={custom}", "list"]), 0
+                )
+            self.assertIn(str(custom), stdout.getvalue())
+            mock_check.assert_not_called()
+
+    def test_invalid_config_key_and_value_fail_cleanly(self) -> None:
+        stderr = io.StringIO()
+        with (
+            patch("yt_hop.cli.check_dependencies") as mock_check,
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc_bad_key = cli.main(["config", "get", "not_a_key"])
+        self.assertEqual(rc_bad_key, 2)
+        self.assertIn("output_dir", stderr.getvalue())
+        mock_check.assert_not_called()
+
+        stderr = io.StringIO()
+        with (
+            patch("yt_hop.cli.check_dependencies") as mock_check,
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc_bad_val = cli.main(["config", "set", "audio_bitrate", "128"])
+        self.assertEqual(rc_bad_val, 2)
+        self.assertIn("audio_bitrate", stderr.getvalue())
+        mock_check.assert_not_called()
+
+    def test_one_time_cli_overrides_take_precedence_without_mutating_config(self) -> None:
+        self.xdg_config_file.parent.mkdir(parents=True, exist_ok=True)
+        original_toml = (
+            'output_dir = "~/FromConfig"\n'
+            'output_format = "opus"\n'
+            'audio_bitrate = "160k"\n'
+            'cookies_from_browser = "chrome"\n'
+            "connect_timeout = 6\n"
+            "chunk_size_mib = 8\n"
+            'yt_dlp_args = ["--proxy", "socks5://127.0.0.1:1080"]\n'
+        )
+        self.xdg_config_file.write_text(original_toml, encoding="utf-8")
+
+        resolved = ResolvedDependencies(
+            yt_dlp=("/usr/bin/yt-dlp",),
+            js_runtime="deno",
+            executables={"curl": "/usr/bin/curl", "ffmpeg": "/usr/bin/ffmpeg"},
+        )
+        with (
+            patch("yt_hop.cli.check_dependencies", return_value=resolved),
+            patch(
+                "yt_hop.cli.download_track",
+                return_value=TrackResult("Artist", "Album", True),
+            ) as mock_download,
+        ):
+            rc = cli.main(
+                [
+                    "-o", "~/OneTime",
+                    "-f", "mp3",
+                    "-b", "320k",
+                    "--cookies-from-browser", "firefox",
+                    "https://www.youtube.com/watch?v=abc123",
+                ]
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            self.xdg_config_file.read_text(encoding="utf-8"), original_toml
+        )
+        expected_cfg = Config(
+            output_dir="~/OneTime",
+            output_format="mp3",
+            audio_bitrate="320k",
+            cookies_from_browser="firefox",
+            connect_timeout=6,
+            chunk_size_mib=8,
+            yt_dlp_args=("--proxy", "socks5://127.0.0.1:1080"),
+        )
+        mock_download.assert_called_once_with(
+            "https://www.youtube.com/watch?v=abc123",
+            "",
+            "",
+            yt_dlp_cmd=[
+                "/usr/bin/yt-dlp",
+                "--js-runtimes",
+                "deno",
+                "--remote-components",
+                "ejs:github",
+                "--proxy",
+                "socks5://127.0.0.1:1080",
+                "--cookies-from-browser",
+                "firefox",
+            ],
+            config=expected_cfg,
+        )
+
+    def test_malformed_config_and_invalid_cli_override_fail_before_deps(self) -> None:
+        self.xdg_config_file.parent.mkdir(parents=True, exist_ok=True)
+        self.xdg_config_file.write_text("bad = [\n", encoding="utf-8")
+
+        stderr = io.StringIO()
+        with (
+            patch("yt_hop.cli.check_dependencies") as mock_check,
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc_toml = cli.main(["https://www.youtube.com/watch?v=abc123"])
+        self.assertEqual(rc_toml, 1)
+        self.assertIn("Invalid TOML syntax", stderr.getvalue())
+        mock_check.assert_not_called()
+
+        stderr = io.StringIO()
+        with (
+            patch("yt_hop.cli.check_dependencies") as mock_check,
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc_override = cli.main(
+                ["-b", "invalid", "https://www.youtube.com/watch?v=abc123"]
+            )
+        self.assertEqual(rc_override, 2)
+        self.assertIn("audio_bitrate", stderr.getvalue())
+        mock_check.assert_not_called()
 
 
 if __name__ == "__main__":

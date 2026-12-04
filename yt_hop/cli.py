@@ -4,6 +4,19 @@ import subprocess
 import sys
 
 from yt_hop import __version__
+from yt_hop.config import (
+    CONFIG_KEY_NAMES,
+    SUPPORTED_OUTPUT_FORMATS,
+    ConfigError,
+    format_config_keys_help,
+    format_config_list,
+    format_config_value,
+    get_key_spec,
+    load_config,
+    set_config_value,
+    unset_config_value,
+    validate_overrides,
+)
 from yt_hop.deps import (
     DOWNLOAD_TOOLS,
     MissingDependenciesError,
@@ -13,9 +26,17 @@ from yt_hop.deps import (
 from yt_hop.downloader import download_track
 
 _EPILOG = """\
+configuration subcommands:
+  yt-hop config list                     Show all keys, active values, sources, and descriptions
+  yt-hop config get <key>                Print the active value for a config key
+  yt-hop config set <key> <value>        Validate and persist a setting to config.toml
+  yt-hop config unset <key>              Remove a persisted override and revert to its default
+  Run `yt-hop config --help` to see all supported configuration keys.
+
 examples:
   yt-hop "https://www.youtube.com/watch?v=VIDEO_ID"
-  yt-hop "https://music.youtube.com/playlist?list=PLAYLIST_ID"
+  yt-hop -o ~/Music/Other -f mp3 -b 320k "https://www.youtube.com/watch?v=VIDEO_ID"
+  yt-hop --cookies-from-browser firefox "https://music.youtube.com/playlist?list=PLAYLIST_ID"
 
 interactive metadata prompts:
   Press Enter to keep the [default] value, or enter "-" to clear a field.
@@ -23,7 +44,7 @@ interactive metadata prompts:
 
 exit codes:
   0    Success (or --help / --version)
-  1    Missing required external tools or fatal runtime error
+  1    Missing required external tools, invalid configuration, or fatal runtime error
   2    Invalid CLI arguments
   130  Cancelled by user (Ctrl+C)"""
 
@@ -33,8 +54,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="yt-hop",
         description=(
             "Download audio from YouTube and YouTube Music with automatic CDN "
-            "failover, full-speed chunked downloads, native M4A stream copy, "
-            "and interactive metadata tagging."
+            "failover, full-speed chunked downloads, native stream copy, "
+            "configurable output formats, and interactive metadata tagging."
         ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -45,6 +66,49 @@ def build_parser() -> argparse.ArgumentParser:
         help="YouTube or YouTube Music video or playlist URL to download",
     )
     parser.add_argument(
+        "-o",
+        "--output-dir",
+        metavar="DIR",
+        default=None,
+        help="Override the output root directory for this run without modifying config.toml",
+    )
+    parser.add_argument(
+        "-f",
+        "--format",
+        dest="output_format",
+        choices=SUPPORTED_OUTPUT_FORMATS,
+        default=None,
+        help="Override output audio format for this run (m4a, mp3, or opus)",
+    )
+    parser.add_argument(
+        "-b",
+        "--bitrate",
+        dest="audio_bitrate",
+        metavar="RATE",
+        default=None,
+        help=(
+            "Override target audio bitrate for this run ('auto' or e.g. 96k, 128k, "
+            "192k, 256k, 320k); matching native streams are copied when target >= source "
+            "and re-encoded only when lower"
+        ),
+    )
+    parser.add_argument(
+        "--cookies-from-browser",
+        metavar="BROWSER",
+        default=None,
+        help=(
+            "Override browser (or browser:profile) to read YouTube cookies from for "
+            'this run (pass "" to disable configured browser cookies)'
+        ),
+    )
+    parser.add_argument(
+        "--config",
+        dest="config_path",
+        metavar="PATH",
+        default=None,
+        help="Use an alternate TOML config file instead of the default XDG path",
+    )
+    parser.add_argument(
         "-V",
         "--version",
         action="version",
@@ -53,12 +117,236 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def build_config_parser() -> argparse.ArgumentParser:
+    keys_help = format_config_keys_help()
+    key_list = ", ".join(CONFIG_KEY_NAMES)
+
+    parser = argparse.ArgumentParser(
+        prog="yt-hop config",
+        description=(
+            "View and manage persistent yt-hop configuration stored in config.toml "
+            "(runs without requiring download tools)."
+        ),
+        epilog=keys_help,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--config",
+        dest="config_path",
+        metavar="PATH",
+        default=None,
+        help="Operate on an alternate TOML config file instead of the default XDG path",
+    )
+
+    subparsers = parser.add_subparsers(
+        dest="config_action",
+        metavar="ACTION",
+        required=True,
+    )
+
+    list_parser = subparsers.add_parser(
+        "list",
+        help="Show all configuration keys with active values, sources, and descriptions",
+        description="Display all supported configuration keys with their active values and sources.",
+        epilog=keys_help,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    list_parser.add_argument(
+        "--config",
+        dest="config_path",
+        metavar="PATH",
+        default=argparse.SUPPRESS,
+        help="Operate on an alternate TOML config file instead of the default XDG path",
+    )
+
+    get_parser = subparsers.add_parser(
+        "get",
+        help="Print the active value for a configuration key",
+        description="Print the active value for a single configuration key.",
+        epilog=keys_help,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    get_parser.add_argument(
+        "--config",
+        dest="config_path",
+        metavar="PATH",
+        default=argparse.SUPPRESS,
+        help="Operate on an alternate TOML config file instead of the default XDG path",
+    )
+    get_parser.add_argument(
+        "key",
+        choices=CONFIG_KEY_NAMES,
+        metavar="KEY",
+        help=f"Configuration key to read ({key_list})",
+    )
+
+    set_parser = subparsers.add_parser(
+        "set",
+        help="Validate and persist a setting to config.toml",
+        description=(
+            "Validate and persist a setting to config.toml, creating parent "
+            "directories and the file if needed."
+        ),
+        epilog=keys_help,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    set_parser.add_argument(
+        "--config",
+        dest="config_path",
+        metavar="PATH",
+        default=argparse.SUPPRESS,
+        help="Operate on an alternate TOML config file instead of the default XDG path",
+    )
+    set_parser.add_argument(
+        "key",
+        choices=CONFIG_KEY_NAMES,
+        metavar="KEY",
+        help=f"Configuration key to set ({key_list})",
+    )
+    set_parser.add_argument(
+        "value",
+        nargs=argparse.REMAINDER,
+        metavar="VALUE",
+        help=(
+            "New value to persist (for yt_dlp_args, pass a quoted string or "
+            'multiple arguments; pass "" for an empty list)'
+        ),
+    )
+
+    unset_parser = subparsers.add_parser(
+        "unset",
+        help="Remove a persisted override so the key reverts to its default",
+        description="Remove a persisted override from config.toml so the key reverts to its default.",
+        epilog=keys_help,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    unset_parser.add_argument(
+        "--config",
+        dest="config_path",
+        metavar="PATH",
+        default=argparse.SUPPRESS,
+        help="Operate on an alternate TOML config file instead of the default XDG path",
+    )
+    unset_parser.add_argument(
+        "key",
+        choices=CONFIG_KEY_NAMES,
+        metavar="KEY",
+        help=f"Configuration key to unset ({key_list})",
+    )
+
+    return parser
+
+
+def _split_config_invocation(argv: Sequence[str]) -> tuple[bool, list[str]]:
+    """Route `yt-hop [--config PATH] config ...` to the config CLI parser."""
+    tokens = list(argv)
+    leading_config: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            return False, tokens
+        if tok == "--config":
+            if idx + 1 >= len(tokens):
+                return False, tokens
+            leading_config.extend(tokens[idx : idx + 2])
+            idx += 2
+            continue
+        if tok.startswith("--config="):
+            leading_config.append(tok)
+            idx += 1
+            continue
+        if tok.startswith("-"):
+            return False, tokens
+        if tok == "config":
+            return True, [*leading_config, *tokens[idx + 1 :]]
+        return False, tokens
+    return False, tokens
+
+
+def _run_config_command(config_argv: Sequence[str]) -> int:
+    try:
+        args = build_config_parser().parse_args(config_argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 0
+
+    config_path = getattr(args, "config_path", None)
+    action = args.config_action
+
+    try:
+        if action == "list":
+            loaded = load_config(config_path)
+            print(format_config_list(loaded))
+            return 0
+        if action == "get":
+            loaded = load_config(config_path)
+            val = loaded.config.get_value(args.key)
+            print(format_config_value(args.key, val))
+            return 0
+        if action == "set":
+            spec = get_key_spec(args.key)
+            try:
+                spec.parse_cli(args.value)
+            except ConfigError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+            path, saved_val = set_config_value(
+                args.key, args.value, config_path=config_path
+            )
+            print(f"Set {args.key} = {spec.format_list(saved_val)} in {path}")
+            return 0
+        if action == "unset":
+            spec = get_key_spec(args.key)
+            path, removed = unset_config_value(args.key, config_path=config_path)
+            default_display = spec.format_list(spec.default)
+            if removed:
+                print(
+                    f"Unset {args.key} in {path} (reverted to default: {default_display})"
+                )
+            else:
+                print(
+                    f"{args.key} is already using its default value ({default_display})."
+                )
+            return 0
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     try:
+        raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
+        is_config_cmd, routed_argv = _split_config_invocation(raw_argv)
+        if is_config_cmd:
+            return _run_config_command(routed_argv)
+
         try:
-            args = build_parser().parse_args(argv)
+            args = build_parser().parse_args(routed_argv)
         except SystemExit as exc:
             return exc.code if isinstance(exc.code, int) else 0
+
+        raw_overrides = {
+            "output_dir": args.output_dir,
+            "output_format": args.output_format,
+            "audio_bitrate": args.audio_bitrate,
+            "cookies_from_browser": args.cookies_from_browser,
+        }
+        try:
+            cli_overrides = validate_overrides(raw_overrides)
+        except ConfigError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
+        try:
+            loaded_config = load_config(
+                args.config_path, overrides=cli_overrides
+            )
+        except ConfigError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+
+        config = loaded_config.config
 
         try:
             deps = check_dependencies(DOWNLOAD_TOOLS)
@@ -66,7 +354,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(exc, file=sys.stderr)
             return 1
 
-        yt_dlp_cmd = build_yt_dlp_cmd(deps.yt_dlp, deps.js_runtime)
+        yt_dlp_cmd = build_yt_dlp_cmd(
+            deps.yt_dlp,
+            deps.js_runtime,
+            cookies_from_browser=config.cookies_from_browser,
+            extra_args=config.yt_dlp_args,
+        )
         input_url = args.url
         if "/playlist" in input_url:
             try:
@@ -103,7 +396,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             if len(urls) > 1:
                 print(f"\n--- Track {idx}/{len(urls)} ---")
             result = download_track(
-                url, sticky_artist, sticky_album, yt_dlp_cmd=yt_dlp_cmd
+                url,
+                sticky_artist,
+                sticky_album,
+                yt_dlp_cmd=yt_dlp_cmd,
+                config=config,
             )
             sticky_artist = result.artist
             sticky_album = result.album
