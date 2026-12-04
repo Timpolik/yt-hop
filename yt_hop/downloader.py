@@ -108,14 +108,17 @@ def get_format_selector(output_format: str = DEFAULT_OUTPUT_FORMAT) -> str:
     return _FORMAT_SELECTORS[output_format]
 
 
-def _has_player_client_override(yt_dlp_cmd: Sequence[str]) -> bool:
+def _has_youtube_extractor_args(yt_dlp_cmd: Sequence[str]) -> bool:
     args = list(yt_dlp_cmd)
     for idx, arg in enumerate(args):
+        val: str | None = None
         if arg == "--extractor-args" and idx + 1 < len(args):
-            if "player_client" in args[idx + 1]:
+            val = args[idx + 1]
+        elif arg.startswith("--extractor-args="):
+            val = arg.split("=", 1)[1]
+        if val is not None and ":" in val:
+            if val.split(":", 1)[0].strip().lower() == "youtube":
                 return True
-        elif arg.startswith("--extractor-args=") and "player_client" in arg:
-            return True
     return False
 
 
@@ -144,7 +147,7 @@ def fetch_track_info(
 ) -> dict[str, Any] | None:
     base_yt_dlp = list(yt_dlp_cmd) if yt_dlp_cmd is not None else build_yt_dlp_cmd()
     fmt_selector = get_format_selector(output_format)
-    if _has_player_client_override(base_yt_dlp) or _has_cookie_override(base_yt_dlp):
+    if _has_youtube_extractor_args(base_yt_dlp) or _has_cookie_override(base_yt_dlp):
         attempts = [base_yt_dlp]
     else:
         attempts = [

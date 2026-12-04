@@ -364,18 +364,42 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
             "ba[acodec=opus][protocol=https]/ba[protocol=https]",
         )
 
-        # Explicit player_client in yt_dlp_cmd skips the visionos override attempt
-        with patch(
-            "yt_hop.downloader.subprocess.check_output",
-            side_effect=subprocess.CalledProcessError(1, "yt-dlp"),
-        ) as mock_co_override:
-            info_none = downloader.fetch_track_info(
-                "https://www.youtube.com/watch?v=abc",
-                yt_dlp_cmd=["/usr/bin/yt-dlp", "--extractor-args", "youtube:player_client=web"],
+        # Explicit youtube: extractor args skip visionos so yt-dlp does not overwrite them
+        for extra in (
+            ["--extractor-args", "youtube:player_client=web"],
+            ["--extractor-args", "youtube:player-client=web"],
+            ["--extractor-args=YouTube:PLAYER-CLIENT=mweb"],
+            ["--extractor-args", "youtube:lang=el"],
+            ["--extractor-args=youtube:po_token=web+abc"],
+        ):
+            with (
+                self.subTest(extra=extra),
+                patch(
+                    "yt_hop.downloader.subprocess.check_output",
+                    side_effect=subprocess.CalledProcessError(1, "yt-dlp"),
+                ) as mock_co_override,
+            ):
+                info_none = downloader.fetch_track_info(
+                    "https://www.youtube.com/watch?v=abc",
+                    yt_dlp_cmd=["/usr/bin/yt-dlp", *extra],
+                )
+            self.assertIsNone(info_none)
+            self.assertEqual(mock_co_override.call_count, 1)
+            self.assertNotIn(
+                "youtube:player_client=visionos",
+                mock_co_override.call_args.args[0],
             )
-        self.assertIsNone(info_none)
-        self.assertEqual(mock_co_override.call_count, 1)
-        self.assertNotIn("youtube:player_client=visionos", mock_co_override.call_args.args[0])
+
+        # Non-youtube extractor args still try visionos first
+        with patch(
+            "yt_hop.downloader.subprocess.check_output", return_value=payload
+        ) as mock_co_other:
+            info_other = downloader.fetch_track_info(
+                "https://www.youtube.com/watch?v=abc",
+                yt_dlp_cmd=["/usr/bin/yt-dlp", "--extractor-args", "youtubetab:skip=authcheck"],
+            )
+        self.assertIsNotNone(info_other)
+        self.assertIn("youtube:player_client=visionos", mock_co_other.call_args.args[0])
 
     def test_fetch_track_info_skips_visionos_when_cookies_enabled(self) -> None:
         payload = json.dumps({"url": "https://rr1---sn-aaa.googlevideo.com/v", "acodec": "mp4a.40.2"})

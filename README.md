@@ -178,7 +178,7 @@ Pass `--config PATH` before or after `config` (e.g. `yt-hop --config /path/to/co
 
 #### `yt-dlp` Overrides
 
-`yt-hop` automatically resolves `yt-dlp` (preferring the active Python environment with `PATH` fallback) and detects `deno` or `node` for `--js-runtimes` in `yt_hop/deps.py`. Custom `yt_dlp_args` are appended without breaking automatic runtime resolution; if you explicitly supply `--js-runtimes` / `--no-js-runtimes`, `--remote-components` / `--no-remote-components`, or a `player_client` inside `--extractor-args`, `yt-hop` respects your override instead of injecting conflicting defaults.
+`yt-hop` automatically resolves `yt-dlp` (preferring the active Python environment with `PATH` fallback) and detects `deno` or `node` for `--js-runtimes` in `yt_hop/deps.py`. Custom `yt_dlp_args` are appended without breaking automatic runtime resolution; if you explicitly supply `--js-runtimes` / `--no-js-runtimes`, `--remote-components` / `--no-remote-components`, or `youtube:` `--extractor-args`, `yt-hop` respects your override instead of injecting conflicting defaults.
 
 ## How It Works
 
