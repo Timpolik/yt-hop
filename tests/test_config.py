@@ -286,6 +286,25 @@ class ConfigPersistenceAndFormattingTests(unittest.TestCase):
         self.assertEqual(loaded.config.output_dir, "~/Music/A\x7fB")
         self.assertEqual(loaded.config.yt_dlp_args, ("--note", "x\x7fy"))
 
+    def test_rejects_surrogates_and_cleans_up_temp_file_on_interrupt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Path(tmpdir) / "config.toml"
+            for key, raw_vals in (
+                ("output_dir", ["/tmp/bad\udcffdir"]),
+                ("cookies_from_browser", ["firefox\udcff"]),
+                ("yt_dlp_args", ["--", "--note", "bad\udcff"]),
+            ):
+                with self.subTest(key=key), self.assertRaises(ConfigError):
+                    set_config_value(key, raw_vals, config_path=cfg)
+            self.assertEqual(list(Path(tmpdir).iterdir()), [])
+
+            with (
+                patch("yt_hop.config.os.replace", side_effect=KeyboardInterrupt),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                set_config_value("connect_timeout", ["5"], config_path=cfg)
+            self.assertEqual(list(Path(tmpdir).iterdir()), [])
+
     def test_symlink_is_preserved_on_write_and_broken_symlink_raises(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             dotfiles_dir = Path(tmpdir) / "dotfiles"

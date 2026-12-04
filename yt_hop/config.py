@@ -26,6 +26,15 @@ class ConfigError(ValueError):
     """Raised when configuration loading, validation, or persistence fails."""
 
 
+def _reject_invalid_utf8(key: str, value: str) -> None:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ConfigError(
+            f"Invalid value for '{key}': contains invalid UTF-8 characters."
+        ) from exc
+
+
 def _validate_output_dir(value: Any) -> str:
     if not isinstance(value, str):
         raise ConfigError(
@@ -36,6 +45,7 @@ def _validate_output_dir(value: Any) -> str:
         raise ConfigError(
             "Invalid value for 'output_dir': expected a non-empty directory path string."
         )
+    _reject_invalid_utf8("output_dir", cleaned)
     return cleaned
 
 
@@ -104,6 +114,7 @@ def _validate_cookies_from_browser(value: Any) -> str:
         raise ConfigError(
             "Invalid value for 'cookies_from_browser': browser specification cannot start with '-'."
         )
+    _reject_invalid_utf8("cookies_from_browser", cleaned)
     return cleaned
 
 
@@ -135,6 +146,7 @@ def _validate_yt_dlp_args(value: Any) -> tuple[str, ...]:
             raise ConfigError(
                 "Invalid value for 'yt_dlp_args': every element must be a valid string."
             )
+        _reject_invalid_utf8("yt_dlp_args", item)
         cleaned.append(item)
     return tuple(cleaned)
 
@@ -545,13 +557,15 @@ def _write_atomic_text(path: Path, content: str) -> None:
             tmp_file.write(content)
             tmp_file.flush()
         os.replace(tmp_path, target)
-    except OSError as exc:
+    except BaseException as exc:
         if tmp_path is not None:
             try:
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
-        raise ConfigError(f"Failed to write config file {path}: {exc}") from exc
+        if isinstance(exc, OSError):
+            raise ConfigError(f"Failed to write config file {path}: {exc}") from exc
+        raise
 
 
 def set_config_value(
