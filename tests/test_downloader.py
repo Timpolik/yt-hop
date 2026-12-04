@@ -543,6 +543,68 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
                 self.assertEqual(downloader.probe_audio_bitrate("/tmp/a"), 131.0)
                 mock_run.assert_called_once()
 
+        # Muxed streams never mistake video+audio tbr or container format.bit_rate for audio bitrate
+        self.assertIsNone(
+            downloader.extract_source_bitrate_kbps(
+                {"vcodec": "avc1.42001E", "acodec": "mp4a.40.2", "abr": None, "tbr": 444.226}
+            )
+        )
+        self.assertEqual(
+            downloader.extract_source_bitrate_kbps(
+                {"vcodec": "avc1.42001E", "acodec": "mp4a.40.2", "abr": 96.0, "tbr": 444.226}
+            ),
+            96.0,
+        )
+        self.assertEqual(
+            downloader.extract_source_bitrate_kbps(
+                {"vcodec": "none", "acodec": "mp4a.40.2", "tbr": 129.0}
+            ),
+            129.0,
+        )
+        muxed_ffprobe_na = json.dumps(
+            {
+                "streams": [
+                    {"codec_type": "video", "bit_rate": "350000"},
+                    {"codec_type": "audio", "bit_rate": "N/A"},
+                ],
+                "format": {"bit_rate": "444000"},
+            }
+        )
+        muxed_ffmpeg_stderr = (
+            "Duration: 00:03:00.00, start: 0.000000, bitrate: 444 kb/s\n"
+            "  Stream #0:0: Video: h264, 640x360, 350 kb/s\n"
+            "  Stream #0:1: Audio: aac (LC), 44100 Hz, stereo, fltp\n"
+        )
+        with (
+            patch("yt_hop.downloader.shutil.which", return_value="/usr/bin/ffprobe"),
+            patch(
+                "yt_hop.downloader.subprocess.run",
+                side_effect=[
+                    subprocess.CompletedProcess([], 0, stdout=muxed_ffprobe_na, stderr=""),
+                    subprocess.CompletedProcess([], 1, stdout="", stderr=muxed_ffmpeg_stderr),
+                ],
+            ),
+        ):
+            self.assertIsNone(downloader.probe_audio_bitrate("/tmp/muxed.mp4"))
+
+        muxed_ffprobe_ok = json.dumps(
+            {
+                "streams": [
+                    {"codec_type": "video", "bit_rate": "350000"},
+                    {"codec_type": "audio", "bit_rate": "96000"},
+                ],
+                "format": {"bit_rate": "444000"},
+            }
+        )
+        with (
+            patch("yt_hop.downloader.shutil.which", return_value="/usr/bin/ffprobe"),
+            patch(
+                "yt_hop.downloader.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, stdout=muxed_ffprobe_ok, stderr=""),
+            ),
+        ):
+            self.assertEqual(downloader.probe_audio_bitrate("/tmp/muxed.mp4"), 96.0)
+
     def test_probe_audio_channels_and_opus_mono_clamp_in_download_track(self) -> None:
         ch_json = json.dumps({"streams": [{"channels": 1}]})
         with (
@@ -553,6 +615,22 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
             ),
         ):
             self.assertEqual(downloader.probe_audio_channels("/tmp/a"), 1)
+
+        for layout, expected_ch in (("5.1", 6), ("7.1", 8), ("quad", 4)):
+            with (
+                self.subTest(layout=layout),
+                patch("yt_hop.downloader.shutil.which", return_value=None),
+                patch(
+                    "yt_hop.downloader.subprocess.run",
+                    return_value=subprocess.CompletedProcess(
+                        [],
+                        1,
+                        stdout="",
+                        stderr=f"  Stream #0:0: Audio: opus, 48000 Hz, {layout}, fltp\n",
+                    ),
+                ),
+            ):
+                self.assertEqual(downloader.probe_audio_channels("/tmp/a"), expected_ch)
 
         info = {
             "url": "https://rr1---sn-aaa.googlevideo.com/v",
@@ -581,6 +659,35 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
         self.assertEqual(ffmpeg_cmd[ffmpeg_cmd.index("-c:a") + 1], "libopus")
         self.assertEqual(ffmpeg_cmd[ffmpeg_cmd.index("-b:a") + 1], "256k")
         self.assertIn("clamped from 320k", stdout.getvalue())
+
+        # Native multi-channel Opus down-encoding probes channels instead of misclamping to 512k
+        surround_info = {
+            "url": "https://rr1---sn-aaa.googlevideo.com/v",
+            "acodec": "opus",
+            "abr": 768.0,
+            "title": "Surround Song",
+        }
+        stdout = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Config(output_dir=tmpdir, output_format="opus", audio_bitrate="600k")
+            with (
+                patch("yt_hop.downloader.fetch_track_info", return_value=surround_info),
+                patch("yt_hop.downloader.download_chunked", return_value=True),
+                patch("yt_hop.downloader.probe_audio_channels", return_value=6) as mock_ch_51,
+                patch("builtins.input", side_effect=["Surround Song", "Artist", "Album"]),
+                patch("yt_hop.downloader.subprocess.run") as mock_ffmpeg_51,
+                contextlib.redirect_stdout(stdout),
+            ):
+                result_51 = downloader.download_track(
+                    "https://www.youtube.com/watch?v=surround", config=cfg
+                )
+
+        self.assertTrue(result_51.succeeded)
+        mock_ch_51.assert_called_once()
+        ffmpeg_cmd_51 = mock_ffmpeg_51.call_args.args[0]
+        self.assertEqual(ffmpeg_cmd_51[ffmpeg_cmd_51.index("-c:a") + 1], "libopus")
+        self.assertEqual(ffmpeg_cmd_51[ffmpeg_cmd_51.index("-b:a") + 1], "600k")
+        self.assertNotIn("clamped", stdout.getvalue())
 
     def test_download_chunked_applies_custom_chunk_size_and_connect_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -288,8 +288,18 @@ def stream_matches_format(info: dict[str, Any], output_format: str) -> bool:
     return False
 
 
+def _has_video_stream(info: dict[str, Any]) -> bool:
+    vcodec = info.get("vcodec")
+    return (
+        isinstance(vcodec, str)
+        and bool(vcodec.strip())
+        and vcodec.strip().lower() != "none"
+    )
+
+
 def extract_source_bitrate_kbps(info: dict[str, Any]) -> float | None:
-    for field in ("abr", "tbr"):
+    fields = ("abr",) if _has_video_stream(info) else ("abr", "tbr")
+    for field in fields:
         val = info.get(field)
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             kbps = float(val)
@@ -323,8 +333,7 @@ def probe_audio_bitrate(path: str) -> float | None:
                 [
                     ffprobe_bin,
                     "-v", "error",
-                    "-select_streams", "a:0",
-                    "-show_entries", "stream=bit_rate:format=bit_rate",
+                    "-show_entries", "stream=codec_type,bit_rate:format=bit_rate",
                     "-of", "json",
                     safe_path,
                 ],
@@ -336,10 +345,20 @@ def probe_audio_bitrate(path: str) -> float | None:
                 data = json.loads(res.stdout)
                 candidates: list[Any] = []
                 streams = data.get("streams")
-                if isinstance(streams, list) and streams and isinstance(streams[0], dict):
-                    candidates.append(streams[0].get("bit_rate"))
+                has_video = False
+                if isinstance(streams, list):
+                    audio_added = False
+                    for stream in streams:
+                        if not isinstance(stream, dict):
+                            continue
+                        codec_type = stream.get("codec_type")
+                        if codec_type == "video":
+                            has_video = True
+                        elif not audio_added and codec_type in (None, "audio"):
+                            candidates.append(stream.get("bit_rate"))
+                            audio_added = True
                 fmt = data.get("format")
-                if isinstance(fmt, dict):
+                if not has_video and isinstance(fmt, dict):
                     candidates.append(fmt.get("bit_rate"))
                 for raw_rate in candidates:
                     if raw_rate is None:
@@ -366,11 +385,12 @@ def probe_audio_bitrate(path: str) -> float | None:
             kbps = float(stream_match.group(1))
             if kbps > 0:
                 return kbps
-        fmt_match = re.search(r"bitrate:\s*(\d+)\s*kb/s", stderr)
-        if fmt_match:
-            kbps = float(fmt_match.group(1))
-            if kbps > 0:
-                return kbps
+        if "Video:" not in stderr:
+            fmt_match = re.search(r"bitrate:\s*(\d+)\s*kb/s", stderr)
+            if fmt_match:
+                kbps = float(fmt_match.group(1))
+                if kbps > 0:
+                    return kbps
     except (OSError, ValueError):
         pass
     return None
@@ -420,6 +440,17 @@ def probe_audio_channels(path: str) -> int | None:
                 return 1
             if "stereo" in line:
                 return 2
+            if "quad" in line:
+                return 4
+            if "5.1" in line:
+                return 6
+            if "7.1" in line:
+                return 8
+            ch_match = re.search(r"\b(\d+)\s*channels\b", line)
+            if ch_match:
+                channels = int(ch_match.group(1))
+                if channels >= 1:
+                    return channels
     except OSError:
         pass
     return None
@@ -596,17 +627,26 @@ def download_track(
     source_kbps = extract_source_bitrate_kbps(info)
     audio_channels = extract_audio_channels(info)
     target_kbps = parse_bitrate_kbps(audio_bitrate)
+    matches_format = stream_matches_format(info, output_format)
     needs_bitrate_probe = (
         source_kbps is None
-        and stream_matches_format(info, output_format)
+        and matches_format
         and target_kbps is not None
+    )
+    will_reencode = (
+        not matches_format
+        or (
+            source_kbps is not None
+            and target_kbps is not None
+            and source_kbps > target_kbps * (1.0 + _BITRATE_VBR_TOLERANCE)
+        )
     )
     needs_channel_probe = (
         output_format == "opus"
         and audio_channels is None
         and target_kbps is not None
         and target_kbps > _OPUS_MAX_KBPS_PER_CHANNEL
-        and not stream_matches_format(info, output_format)
+        and (will_reencode or needs_bitrate_probe)
     )
     decision: EncodingDecision | None = None
     if not (needs_bitrate_probe or needs_channel_probe):
@@ -640,7 +680,14 @@ def download_track(
         if decision is None:
             if needs_bitrate_probe:
                 source_kbps = probe_audio_bitrate(tmp_audio)
-            if needs_channel_probe:
+            if needs_channel_probe and (
+                not matches_format
+                or (
+                    source_kbps is not None
+                    and target_kbps is not None
+                    and source_kbps > target_kbps * (1.0 + _BITRATE_VBR_TOLERANCE)
+                )
+            ):
                 audio_channels = probe_audio_channels(tmp_audio)
             decision = decide_encoding(
                 info,
