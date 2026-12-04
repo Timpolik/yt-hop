@@ -349,6 +349,43 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
         self.assertEqual(opus_transcode_cmd[opus_transcode_cmd.index("-b:a") + 1], "160k")
         self.assertNotIn("+faststart", opus_transcode_cmd)
 
+    def test_ffmpeg_and_probe_guard_relative_paths_with_leading_dash_or_colon(self) -> None:
+        dash_cmd = downloader.build_ffmpeg_cmd(
+            "-in:raw",
+            "-music/Artist/Song.m4a",
+            copy_stream=True,
+        )
+        self.assertEqual(dash_cmd[dash_cmd.index("-i") + 1], os.path.join(".", "-in:raw"))
+        self.assertEqual(dash_cmd[-1], os.path.join(".", "-music/Artist/Song.m4a"))
+
+        colon_cmd = downloader.build_ffmpeg_cmd(
+            "dir/in",
+            "Music:2026/Artist/Song.m4a",
+            copy_stream=True,
+        )
+        self.assertEqual(colon_cmd[colon_cmd.index("-i") + 1], "dir/in")
+        self.assertEqual(colon_cmd[-1], os.path.join(".", "Music:2026/Artist/Song.m4a"))
+
+        abs_cmd = downloader.build_ffmpeg_cmd(
+            "/tmp/in:file",
+            "/tmp/Music:2026/-Song.m4a",
+            copy_stream=True,
+        )
+        self.assertEqual(abs_cmd[abs_cmd.index("-i") + 1], "/tmp/in:file")
+        self.assertEqual(abs_cmd[-1], "/tmp/Music:2026/-Song.m4a")
+
+        with (
+            patch("yt_hop.downloader.shutil.which", return_value="/usr/bin/ffprobe"),
+            patch(
+                "yt_hop.downloader.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, stdout='{"streams":[{"bit_rate":"128000","channels":2}]}', stderr=""),
+            ) as mock_run,
+        ):
+            self.assertEqual(downloader.probe_audio_bitrate("in:file"), 128.0)
+            self.assertEqual(mock_run.call_args.args[0][-1], os.path.join(".", "in:file"))
+            self.assertEqual(downloader.probe_audio_channels("-audio"), 2)
+            self.assertEqual(mock_run.call_args.args[0][-1], os.path.join(".", "-audio"))
+
     def test_fetch_track_info_selects_format_and_respects_player_client_override(self) -> None:
         payload = json.dumps({"url": "https://rr1---sn-aaa.googlevideo.com/v", "acodec": "opus"})
         with patch("yt_hop.downloader.subprocess.check_output", return_value=payload) as mock_co:

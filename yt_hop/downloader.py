@@ -305,8 +305,17 @@ def extract_audio_channels(info: dict[str, Any]) -> int | None:
     return None
 
 
+def _safe_ffmpeg_path(path: str) -> str:
+    if not os.path.isabs(path) and (
+        path.startswith("-") or ":" in path.split(os.sep, 1)[0]
+    ):
+        return os.path.join(".", path)
+    return path
+
+
 def probe_audio_bitrate(path: str) -> float | None:
     """Probe actual audio bitrate in kbps from a downloaded file."""
+    safe_path = _safe_ffmpeg_path(path)
     ffprobe_bin = shutil.which("ffprobe")
     if ffprobe_bin:
         try:
@@ -317,7 +326,7 @@ def probe_audio_bitrate(path: str) -> float | None:
                     "-select_streams", "a:0",
                     "-show_entries", "stream=bit_rate:format=bit_rate",
                     "-of", "json",
-                    path,
+                    safe_path,
                 ],
                 capture_output=True,
                 text=True,
@@ -346,7 +355,7 @@ def probe_audio_bitrate(path: str) -> float | None:
 
     try:
         res = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-i", path],
+            ["ffmpeg", "-hide_banner", "-i", safe_path],
             capture_output=True,
             text=True,
             check=False,
@@ -369,6 +378,7 @@ def probe_audio_bitrate(path: str) -> float | None:
 
 def probe_audio_channels(path: str) -> int | None:
     """Probe audio channel count from a downloaded file."""
+    safe_path = _safe_ffmpeg_path(path)
     ffprobe_bin = shutil.which("ffprobe")
     if ffprobe_bin:
         try:
@@ -379,7 +389,7 @@ def probe_audio_channels(path: str) -> int | None:
                     "-select_streams", "a:0",
                     "-show_entries", "stream=channels",
                     "-of", "json",
-                    path,
+                    safe_path,
                 ],
                 capture_output=True,
                 text=True,
@@ -397,7 +407,7 @@ def probe_audio_channels(path: str) -> int | None:
 
     try:
         res = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-i", path],
+            ["ffmpeg", "-hide_banner", "-i", safe_path],
             capture_output=True,
             text=True,
             check=False,
@@ -516,7 +526,7 @@ def build_ffmpeg_cmd(
 ) -> list[str]:
     cmd = [
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
-        "-i", src, "-vn",
+        "-i", _safe_ffmpeg_path(src), "-vn",
     ]
     if copy_stream:
         cmd += ["-c:a", "copy"]
@@ -542,7 +552,7 @@ def build_ffmpeg_cmd(
         cmd += ["-metadata", f"artist={artist}"]
     if album:
         cmd += ["-metadata", f"album={album}"]
-    cmd.append(dest)
+    cmd.append(_safe_ffmpeg_path(dest))
     return cmd
 
 
