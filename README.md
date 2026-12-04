@@ -1,22 +1,23 @@
 # yt-hop
 
-A lightweight command-line YouTube and YouTube Music audio downloader with automatic YouTube CDN failover, full-speed chunked downloads, native M4A stream copy, and interactive metadata tagging.
+A lightweight command-line YouTube and YouTube Music audio downloader with automatic YouTube CDN failover, full-speed chunked downloads, native stream copy, configurable output formats, and interactive metadata tagging.
 
 ## Why This Exists
 
 `yt-dlp` does not natively fail over to YouTube's backup CDN hosts when the primary `googlevideo.com` edge/ISP cache node is unreachable or times out.
 
-`yt-hop` solves this by using `yt-dlp` only for metadata and stream extraction, then deriving backup CDN URLs from the stream's `mn` and `fvip` query parameters and downloading the audio with `curl` over IPv4 using a 2-second connect timeout and automatic host failover.
+`yt-hop` solves this by using `yt-dlp` only for metadata and stream extraction, then deriving backup CDN URLs from the stream's `mn` and `fvip` query parameters and downloading the audio with `curl` over IPv4 using a configurable connect timeout (default: 2 seconds) and automatic host failover.
 
 ## Features
 
 - **Automatic CDN failover:** Parses `mn` and `fvip` from the stream URL to try alternate `googlevideo.com` nodes when the primary host fails to connect.
-- **Full-speed chunked downloads:** Forwards `yt-dlp`'s `http_headers` and fetches streams in 10 MiB HTTP `Range` chunks (tracking `Content-Range`), avoiding YouTube's single-GET DASH throttling.
+- **Full-speed chunked downloads:** Forwards `yt-dlp`'s `http_headers` and fetches streams in configurable HTTP `Range` chunks (default: `10 MiB`, tracking `Content-Range`), avoiding YouTube's single-GET DASH throttling.
 - **Fast extraction with fallback:** Queries YouTube's JS-less `visionos` client first to avoid JS challenge overhead, automatically falling back to default clients (`--js-runtimes <deno|node> --remote-components ejs:github`) for restricted or made-for-kids tracks.
 - **Upfront dependency checks:** Probes required external tools (`yt-dlp`, `curl`, `ffmpeg`, and `deno` or `node`) before making network requests and reports any missing tools clearly.
 - **Single tracks and playlists:** Accepts both individual video URLs and `/playlist` URLs (YouTube and YouTube Music), skipping unavailable tracks instead of aborting the batch.
 - **Interactive metadata tagging:** Pre-fills title, artist (stripping `" - Topic"` suffixes), and album from YouTube metadata, with `readline` line editing and sticky artist/album defaults across playlist tracks.
-- **Organized M4A output:** Stream-copies native YouTube AAC (`.m4a`) audio without re-encoding (`-c:a copy -movflags +faststart`), falling back to AAC 128 kbps transcoding (`-c:a aac -b:a 128k`) when no AAC stream is served, saved to `<BASE_DIR>/<Artist>/<Title>.m4a`.
+- **Flexible output formats & smart bitrate handling:** Defaults to lossless native AAC `.m4a` copy (`-c:a copy -movflags +faststart`), with full support for `m4a`, `mp3`, and `opus` plus target bitrate control. Matching native streams are copied when target >= source (notifying you if the source is below a requested target) and re-encoded only when converting formats or targeting a lower bitrate.
+- **External configuration & CLI overrides:** Zero-setup built-in defaults (`~/Music/Yt-Hop`), XDG TOML config file (`sshd_config`-style commented defaults), dedicated `yt-hop config` subcommands, and one-time CLI override flags.
 
 ## Requirements
 
@@ -70,7 +71,7 @@ python3 -m yt_hop "https://www.youtube.com/watch?v=VIDEO_ID"
 
 ## Usage
 
-Show CLI help and exit codes (works even if external tools are not installed):
+Show CLI help, flags, config subcommands, and exit codes (works even if external tools are not installed):
 ```bash
 yt-hop --help
 ```
@@ -90,6 +91,28 @@ Download a playlist (YouTube or YouTube Music):
 yt-hop "https://music.youtube.com/playlist?list=PLAYLIST_ID"
 ```
 
+### One-Time CLI Overrides
+
+Override key settings for a single run without modifying `config.toml` (precedence: **CLI flags > `config.toml` > built-in defaults**):
+
+```bash
+# Save to a different root folder for this run
+yt-hop -o ~/Music/Temp "https://www.youtube.com/watch?v=VIDEO_ID"
+
+# Download as 320 kbps MP3
+yt-hop -f mp3 -b 320k "https://www.youtube.com/watch?v=VIDEO_ID"
+
+# Download native Opus (or cap bitrate down to 96k)
+yt-hop -f opus "https://www.youtube.com/watch?v=VIDEO_ID"
+yt-hop -f m4a -b 96k "https://www.youtube.com/watch?v=VIDEO_ID"
+
+# Read YouTube cookies from Firefox (e.g. age-restricted tracks or 256k YouTube Music Premium)
+yt-hop --cookies-from-browser firefox "https://music.youtube.com/playlist?list=PLAYLIST_ID"
+
+# Use an alternate configuration file for this run
+yt-hop --config ~/custom-yt-hop.toml "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
 ### Interactive Metadata Prompts
 
 After each track downloads, you will be prompted for **Song title**, **Artist**, and **Album**:
@@ -100,17 +123,67 @@ After each track downloads, you will be prompted for **Song title**, **Artist**,
 
 ## Configuration
 
-Output directory and chunk size are configured at the top of `yt_hop/downloader.py`:
+`yt-hop` works out of the box with zero setup using locale-neutral built-in defaults (`~/Music/Yt-Hop`). To persist custom settings, `yt-hop` reads TOML configuration from:
 
-- `BASE_DIR` — Default output root (`~/Μουσική/Yt-Hop`). Files are saved to `<BASE_DIR>/<Artist>/<Title>.m4a`.
-- `CHUNK_SIZE` — HTTP `Range` chunk size (`10 MiB`, matching `yt-dlp`).
+- `$XDG_CONFIG_HOME/yt-hop/config.toml` *(when `XDG_CONFIG_HOME` is an absolute path)*
+- `~/.config/yt-hop/config.toml` *(default)*
 
-Runtime tool resolution (`yt-dlp` from the active Python environment with `PATH` fallback, and automatic `deno`/`node` detection for `--js-runtimes`) is handled automatically in `yt_hop/deps.py`.
+See [config.example.toml](config.example.toml) for a commented template. Files generated by `yt-hop config set` / `unset` follow the same `sshd_config` style: active overrides are uncommented (`key = value`), while keys using built-in defaults stay commented (`# key = default`) so you can easily edit them by hand.
+
+### Managing Config via CLI
+
+All `yt-hop config` subcommands run without requiring download dependencies (`yt-dlp`, `curl`, `ffmpeg`, or a JS runtime):
+
+```bash
+# Show all supported keys, active values, sources ([default] vs [config]), and descriptions
+yt-hop config list
+
+# Read a single active value
+yt-hop config get output_dir
+
+# Validate and persist settings (creates parent directories and config.toml automatically)
+yt-hop config set output_dir "~/Music/Library"
+yt-hop config set output_format opus
+yt-hop config set audio_bitrate 192k
+yt-hop config set cookies_from_browser firefox
+yt-hop config set yt_dlp_args "--proxy socks5://127.0.0.1:1080"
+
+# Remove a persisted override and revert to its built-in default
+yt-hop config unset output_format
+
+# Inspect all valid keys and usage
+yt-hop config --help
+```
+
+Pass `--config PATH` before or after `config` (e.g. `yt-hop --config /path/to/config.toml config list`) to inspect or edit an alternate config file.
+
+### Supported Configuration Keys
+
+| Key | Type | Default | One-Time CLI Flag | Description |
+| --- | --- | --- | --- | --- |
+| `output_dir` | string | `"~/Music/Yt-Hop"` | `-o`, `--output-dir` | Root directory for saved `<Artist>/<Title>.<ext>` files (`~` expanded) |
+| `output_format` | string | `"m4a"` | `-f`, `--format` | Output audio format: `m4a`, `mp3`, or `opus` |
+| `audio_bitrate` | string | `"auto"` | `-b`, `--bitrate` | Target bitrate (`"auto"` or e.g. `"96k"`, `"128k"`, `"192k"`, `"256k"`, `"320k"`) |
+| `cookies_from_browser` | string | `""` | `--cookies-from-browser` | Browser (or `browser:profile`) to read YouTube cookies from (`""` disables) |
+| `connect_timeout` | int | `2` | — | Per-host `curl` connection timeout in seconds (`>= 1`) |
+| `chunk_size_mib` | int | `10` | — | HTTP `Range` download chunk size in MiB (`>= 1`) |
+| `yt_dlp_args` | list of strings | `[]` | — | Extra advanced CLI arguments passed to `yt-dlp` |
+
+#### Output Format & Bitrate Behavior
+
+- **`auto` (default):** Stream-copies native matching audio untouched (`m4a` ← AAC, `opus` ← Opus). When transcoding is needed (different format or non-matching fallback stream), uses `128k` AAC for `m4a`, `192k` `libmp3lame` for `mp3`, and `160k` `libopus` for `opus`.
+- **Explicit bitrate (e.g. `96k`, `128k`, `256k`, `320k`):**
+  - **Different format** (or non-matching fallback stream): transcodes to the requested bitrate.
+  - **Same native format:** copies the native stream whenever the target bitrate is equal to or higher than the source (within ±8% VBR tolerance, so nominal ~129 kbps `itag 140` AAC copies cleanly at `128k`), and prints a clear notice whenever the source bitrate is below the requested target instead of performing a lossy upsample. Re-encodes down only when the target bitrate is strictly lower than the source. If `yt-dlp` omits bitrate metadata, `yt-hop` probes the downloaded temporary file (`ffprobe` if installed, else `ffmpeg -i`) before deciding.
+
+#### `yt-dlp` Overrides
+
+`yt-hop` automatically resolves `yt-dlp` (preferring the active Python environment with `PATH` fallback) and detects `deno` or `node` for `--js-runtimes` in `yt_hop/deps.py`. Custom `yt_dlp_args` are appended without breaking automatic runtime resolution; if you explicitly supply `--js-runtimes` / `--no-js-runtimes`, `--remote-components` / `--no-remote-components`, or a `player_client` inside `--extractor-args`, `yt-hop` respects your override instead of injecting conflicting defaults.
 
 ## How It Works
 
-1. **Check dependencies:** Verifies `yt-dlp`, `curl`, `ffmpeg`, and a JS runtime (`deno` or `node`) are available before making any network requests.
-2. **Extract:** Fetches best HTTPS AAC `.m4a` stream metadata (`-f ba[ext=m4a][acodec^=mp4a][protocol=https]/ba[protocol=https] -j`) via `yt-dlp` (trying `visionos` first, then default clients).
+1. **Load config & check dependencies:** Loads `config.toml` (if present), applies any one-time CLI overrides, validates all values upfront, and verifies `yt-dlp`, `curl`, `ffmpeg`, and a JS runtime (`deno` or `node`) are available before making any network requests.
+2. **Extract:** Fetches best HTTPS audio stream metadata matching the chosen `output_format` via `yt-dlp` (trying `visionos` first, then default clients).
 3. **Build CDN candidates:** Constructs fallback URLs by swapping the active `mn` node and `rr<fvip>---` prefix with `fallback_count=1`.
-4. **Download:** Tries each candidate with `curl -4 --connect-timeout 2` in 10 MiB `Range` chunks until one succeeds.
-5. **Tag & package:** Prompts for metadata, sanitizes folder/file names, and remuxes native AAC to `.m4a` (`-c:a copy -movflags +faststart`) — or transcodes non-AAC streams (such as Opus) to AAC 128 kbps (`-c:a aac -b:a 128k`) — with `ffmpeg`.
+4. **Download:** Tries each candidate with `curl -4 --connect-timeout <connect_timeout>` in `<chunk_size_mib>` MiB `Range` chunks until one succeeds.
+5. **Tag & package:** Prompts for metadata, sanitizes folder/file names, and writes `<output_dir>/<Artist>/<Title>.<ext>` via `ffmpeg` (lossless stream copy when format and bitrate permit, otherwise transcoding to the target format/bitrate with metadata tags).

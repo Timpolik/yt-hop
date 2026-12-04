@@ -1,0 +1,27 @@
+# yt-hop configuration
+# Uncomment and edit a setting to override its built-in default,
+# or manage values with `yt-hop config set/get/unset/list`.
+
+# Root directory for saved <Artist>/<Title>.<ext> files (~ is expanded)
+# output_dir = "~/Music/Yt-Hop"
+
+# Output audio format: "m4a", "mp3", or "opus"
+# output_format = "m4a"
+
+# Target audio bitrate: "auto" (copy native stream; fallback 128k m4a, 192k mp3, 160k opus)
+# or an explicit rate such as "96k", "128k", "192k", "256k", "320k".
+# Matching native streams are copied when target >= source and re-encoded only when lower.
+# audio_bitrate = "auto"
+
+# Browser (or browser:profile) to read YouTube cookies from, e.g. "firefox" or "chrome"
+# Leave empty ("") to disable browser cookies.
+# cookies_from_browser = ""
+
+# Per-host curl connection timeout in seconds (positive integer)
+# connect_timeout = 2
+
+# HTTP Range download chunk size in MiB (positive integer)
+# chunk_size_mib = 10
+
+# Extra advanced CLI arguments passed to yt-dlp, e.g. ["--proxy", "socks5://127.0.0.1:1080"]
+# yt_dlp_args = []
