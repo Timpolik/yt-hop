@@ -760,6 +760,54 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
                 self.assertTrue(result.succeeded)
                 self.assertEqual(mock_dl.call_args.kwargs["proxy"], expected_proxy)
 
+    def test_download_track_builds_yt_dlp_cmd_from_config_when_omitted(self) -> None:
+        info = {
+            "url": "https://rr1---sn-aaa.googlevideo.com/v",
+            "acodec": "mp4a.40.2",
+            "abr": 128.0,
+            "title": "Song",
+        }
+        stdout = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Config(
+                output_dir=tmpdir,
+                cookies_from_browser="firefox",
+                yt_dlp_args=("--proxy", "socks5://127.0.0.1:1080"),
+            )
+            with (
+                patch("yt_hop.deps.resolve_yt_dlp", return_value=["/usr/bin/yt-dlp"]),
+                patch("yt_hop.deps.resolve_js_runtime", return_value="deno"),
+                patch(
+                    "yt_hop.downloader.fetch_track_info", return_value=info
+                ) as mock_fetch,
+                patch("yt_hop.downloader.download_chunked", return_value=True) as mock_dl,
+                patch("builtins.input", side_effect=["Song", "Artist", "Album"]),
+                patch("yt_hop.downloader.subprocess.run"),
+                contextlib.redirect_stdout(stdout),
+            ):
+                result = downloader.download_track(
+                    "https://www.youtube.com/watch?v=ok", config=cfg
+                )
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(
+            mock_fetch.call_args.kwargs["yt_dlp_cmd"],
+            [
+                "/usr/bin/yt-dlp",
+                "--js-runtimes",
+                "deno",
+                "--remote-components",
+                "ejs:github",
+                "--proxy",
+                "socks5://127.0.0.1:1080",
+                "--cookies-from-browser",
+                "firefox",
+            ],
+        )
+        self.assertEqual(
+            mock_dl.call_args.kwargs["proxy"], "socks5://127.0.0.1:1080"
+        )
+
     def test_download_track_uses_config_and_probes_missing_bitrate_after_download(self) -> None:
         info = {
             "url": "https://rr1---sn-aaa.googlevideo.com/v",

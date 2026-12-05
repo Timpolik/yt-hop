@@ -638,13 +638,19 @@ def download_track(
     connect_timeout = (
         config.connect_timeout if config is not None else CONNECT_TIMEOUT
     )
+    effective_yt_dlp_cmd: Sequence[str] | None = yt_dlp_cmd
+    if effective_yt_dlp_cmd is None and config is not None:
+        effective_yt_dlp_cmd = build_yt_dlp_cmd(
+            cookies_from_browser=config.cookies_from_browser,
+            extra_args=config.yt_dlp_args,
+        )
     proxy = _extract_proxy_arg(config.yt_dlp_args) if config is not None else None
-    if proxy is None and yt_dlp_cmd is not None:
-        proxy = _extract_proxy_arg(yt_dlp_cmd)
+    if proxy is None and effective_yt_dlp_cmd is not None:
+        proxy = _extract_proxy_arg(effective_yt_dlp_cmd)
 
     print(f"\nFetching info for: {video_url}")
     info = fetch_track_info(
-        video_url, yt_dlp_cmd=yt_dlp_cmd, output_format=output_format
+        video_url, yt_dlp_cmd=effective_yt_dlp_cmd, output_format=output_format
     )
     if not info:
         print(f"Skipping unavailable track: {video_url}", file=sys.stderr)
