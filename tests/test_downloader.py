@@ -364,6 +364,7 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
             output_format="opus",
         )
         self.assertEqual(opus_copy_cmd[opus_copy_cmd.index("-c:a") + 1], "copy")
+        self.assertNotIn("-af", opus_copy_cmd)
         self.assertNotIn("+faststart", opus_copy_cmd)
 
         opus_transcode_cmd = downloader.build_ffmpeg_cmd(
@@ -372,6 +373,10 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
             copy_stream=False,
             output_format="opus",
             bitrate="160k",
+        )
+        self.assertEqual(
+            opus_transcode_cmd[opus_transcode_cmd.index("-af") + 1],
+            "aformat=channel_layouts=7.1|6.1|5.1|5.0|quad|3.0|stereo|mono",
         )
         self.assertEqual(opus_transcode_cmd[opus_transcode_cmd.index("-c:a") + 1], "libopus")
         self.assertEqual(opus_transcode_cmd[opus_transcode_cmd.index("-b:a") + 1], "160k")

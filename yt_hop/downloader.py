@@ -597,7 +597,14 @@ def build_ffmpeg_cmd(
                 "-id3v2_version", "3",
             ]
         elif output_format == "opus":
-            cmd += ["-c:a", "libopus", "-b:a", effective_bitrate]
+            cmd += [
+                "-af",
+                "aformat=channel_layouts=7.1|6.1|5.1|5.0|quad|3.0|stereo|mono",
+                "-c:a",
+                "libopus",
+                "-b:a",
+                effective_bitrate,
+            ]
         else:
             raise ValueError(f"Unsupported output format: {output_format}")
     if output_format == "m4a":
