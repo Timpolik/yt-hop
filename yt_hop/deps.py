@@ -123,21 +123,15 @@ def has_js_runtime_override(args: Sequence[str]) -> bool:
 
 
 def build_yt_dlp_cmd(
-    yt_dlp_cmd: Sequence[str] | None = None,
+    yt_dlp_cmd: Sequence[str],
     js_runtime: str | None = None,
     *,
     cookies_from_browser: str = "",
     extra_args: Sequence[str] = (),
 ) -> list[str]:
-    cmd = (
-        list(yt_dlp_cmd)
-        if yt_dlp_cmd is not None
-        else (resolve_yt_dlp() or ["yt-dlp"])
-    )
-    if not has_js_runtime_override(extra_args):
-        runtime = js_runtime if js_runtime is not None else resolve_js_runtime()
-        if runtime:
-            cmd += ["--js-runtimes", runtime]
+    cmd = list(yt_dlp_cmd)
+    if not has_js_runtime_override(extra_args) and js_runtime:
+        cmd += ["--js-runtimes", js_runtime]
     if not has_cli_flag(extra_args, "--remote-components", "--no-remote-components"):
         cmd += ["--remote-components", "ejs:github"]
     cmd.extend(extra_args)

@@ -11,7 +11,6 @@ from typing import Any
 from yt_hop.config import (
     DEFAULT_AUDIO_BITRATE,
     DEFAULT_OUTPUT_FORMAT,
-    normalize_audio_bitrate,
     parse_bitrate_kbps,
 )
 
@@ -23,6 +22,7 @@ _DEFAULT_TRANSCODE_BITRATES: dict[str, str] = {
 _BITRATE_VBR_TOLERANCE = 0.08
 OPUS_MAX_KBPS_PER_CHANNEL = 256
 _OPUS_MAX_CHANNELS = 8
+_UNSET: Any = object()
 
 
 @dataclass(frozen=True)
@@ -195,16 +195,13 @@ def exceeds_target_bitrate(
 
 
 def _clamp_opus_bitrate(
-    normalized_rate: str, target_kbps: float, channels: int | None
+    bitrate: str, target_kbps: float, channels: int | None
 ) -> tuple[str, bool]:
-    effective_channels = min(
-        channels if (channels is not None and channels >= 1) else 2,
-        _OPUS_MAX_CHANNELS,
-    )
+    effective_channels = min(channels or 2, _OPUS_MAX_CHANNELS)
     max_kbps = effective_channels * OPUS_MAX_KBPS_PER_CHANNEL
     if target_kbps > max_kbps:
         return f"{max_kbps}k", True
-    return normalized_rate, False
+    return bitrate, False
 
 
 def decide_encoding(
@@ -212,16 +209,13 @@ def decide_encoding(
     output_format: str = DEFAULT_OUTPUT_FORMAT,
     audio_bitrate: str = DEFAULT_AUDIO_BITRATE,
     *,
-    source_kbps: float | None = None,
-    audio_channels: int | None = None,
+    source_kbps: float | None = _UNSET,
+    audio_channels: int | None = _UNSET,
 ) -> EncodingDecision:
-    normalized = normalize_audio_bitrate(audio_bitrate)
     src_kbps = (
-        source_kbps
-        if source_kbps is not None
-        else extract_source_bitrate_kbps(info)
+        extract_source_bitrate_kbps(info) if source_kbps is _UNSET else source_kbps
     )
-    target_kbps = parse_bitrate_kbps(normalized)
+    target_kbps = parse_bitrate_kbps(audio_bitrate)
     codec_label = "AAC" if output_format == "m4a" else output_format.upper()
 
     if stream_matches_format(info, output_format):
@@ -232,7 +226,7 @@ def decide_encoding(
                 True,
                 output_format,
                 "",
-                f"copying native stream; source bitrate unknown, requested {normalized} not verified",
+                f"copying native stream; source bitrate unknown, requested {audio_bitrate} not verified",
             )
         if not exceeds_target_bitrate(src_kbps, target_kbps):
             if src_kbps < target_kbps * (1.0 - _BITRATE_VBR_TOLERANCE):
@@ -240,7 +234,7 @@ def decide_encoding(
                     True,
                     output_format,
                     "",
-                    f"copying native stream; source (~{round(src_kbps)} kbps) is below requested {normalized}, skipping upsample",
+                    f"copying native stream; source (~{round(src_kbps)} kbps) is below requested {audio_bitrate}, skipping upsample",
                 )
             return EncodingDecision(True, output_format, "", "copying stream")
         verb = "re-encoding"
@@ -252,15 +246,13 @@ def decide_encoding(
             )
         verb = "transcoding"
 
-    rate, clamped = normalized, False
+    rate, clamped = audio_bitrate, False
     if output_format == "opus":
         channels = (
-            audio_channels
-            if audio_channels is not None
-            else extract_audio_channels(info)
+            extract_audio_channels(info) if audio_channels is _UNSET else audio_channels
         )
         rate, clamped = _clamp_opus_bitrate(rate, target_kbps, channels)
-    suffix = f" (clamped from {normalized} for libopus limit)" if clamped else ""
+    suffix = f" (clamped from {audio_bitrate} for libopus limit)" if clamped else ""
     return EncodingDecision(
         False, output_format, rate, f"{verb} to {codec_label} {rate}{suffix}"
     )
@@ -289,13 +281,11 @@ def build_ffmpeg_cmd(
             cmd += ["-c:a", "aac", "-b:a", effective_bitrate]
         elif output_format == "mp3":
             cmd += ["-c:a", "libmp3lame", "-b:a", effective_bitrate, "-id3v2_version", "3"]
-        elif output_format == "opus":
+        else:
             cmd += [
                 "-af", "aformat=channel_layouts=7.1|6.1|5.1|5.0|quad|3.0|stereo|mono",
                 "-c:a", "libopus", "-b:a", effective_bitrate,
             ]
-        else:
-            raise ValueError(f"Unsupported output format: {output_format}")
     if output_format == "m4a":
         cmd += ["-movflags", "+faststart"]
     for key, val in (("title", title), ("artist", artist), ("album", album)):

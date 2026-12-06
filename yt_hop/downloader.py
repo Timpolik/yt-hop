@@ -32,7 +32,7 @@ from yt_hop.config import (
     Config,
     parse_bitrate_kbps,
 )
-from yt_hop.deps import build_yt_dlp_cmd, has_active_cli_flag, iter_cli_flag_values
+from yt_hop.deps import has_active_cli_flag, iter_cli_flag_values
 
 _ = readline  # mark side-effect import as used
 
@@ -143,14 +143,13 @@ def _has_cookie_override(yt_dlp_cmd: Sequence[str]) -> bool:
 
 def fetch_playlist_urls(
     playlist_url: str,
-    yt_dlp_cmd: Sequence[str] | None = None,
+    yt_dlp_cmd: Sequence[str],
 ) -> list[str] | None:
     """Expand a YouTube / YouTube Music playlist URL into individual watch URLs."""
-    base_yt_dlp = list(yt_dlp_cmd) if yt_dlp_cmd is not None else build_yt_dlp_cmd()
     try:
         ids = subprocess.check_output(
             [
-                *base_yt_dlp,
+                *yt_dlp_cmd,
                 "--flat-playlist",
                 "--print", "id",
                 "--",
@@ -170,11 +169,11 @@ def fetch_playlist_urls(
 
 def fetch_track_info(
     video_url: str,
-    yt_dlp_cmd: Sequence[str] | None = None,
+    yt_dlp_cmd: Sequence[str],
     *,
     output_format: str = DEFAULT_OUTPUT_FORMAT,
 ) -> dict[str, Any] | None:
-    base_yt_dlp = list(yt_dlp_cmd) if yt_dlp_cmd is not None else build_yt_dlp_cmd()
+    base_yt_dlp = list(yt_dlp_cmd)
     fmt_selector = _FORMAT_SELECTORS[output_format]
     if _has_youtube_extractor_args(base_yt_dlp) or _has_cookie_override(base_yt_dlp):
         attempts = [base_yt_dlp]
@@ -311,25 +310,16 @@ def download_track(
     sticky_artist: str = "",
     sticky_album: str = "",
     *,
-    yt_dlp_cmd: Sequence[str] | None = None,
-    config: Config | None = None,
+    yt_dlp_cmd: Sequence[str],
+    config: Config,
     metadata_prompter: Callable[[TrackMetadata], TrackMetadata] = prompt_track_metadata,
 ) -> TrackResult:
-    cfg = config if config is not None else Config()
-    base_dir = os.fspath(cfg.output_dir_path)
-    effective_yt_dlp_cmd: Sequence[str] | None = yt_dlp_cmd
-    if effective_yt_dlp_cmd is None and (cfg.cookies_from_browser or cfg.yt_dlp_args):
-        effective_yt_dlp_cmd = build_yt_dlp_cmd(
-            cookies_from_browser=cfg.cookies_from_browser,
-            extra_args=cfg.yt_dlp_args,
-        )
-    proxy = _extract_proxy_arg(cfg.yt_dlp_args)
-    if proxy is None and effective_yt_dlp_cmd is not None:
-        proxy = _extract_proxy_arg(effective_yt_dlp_cmd)
+    base_dir = os.fspath(config.output_dir_path)
+    proxy = _extract_proxy_arg(config.yt_dlp_args)
 
     print(f"\nFetching info for: {video_url}")
     info = fetch_track_info(
-        video_url, yt_dlp_cmd=effective_yt_dlp_cmd, output_format=cfg.output_format
+        video_url, yt_dlp_cmd=yt_dlp_cmd, output_format=config.output_format
     )
     if not info:
         print(f"Skipping unavailable track: {video_url}", file=sys.stderr)
@@ -339,8 +329,8 @@ def download_track(
     acodec = info.get("acodec") or "unknown"
     source_kbps = extract_source_bitrate_kbps(info)
     audio_channels = extract_audio_channels(info)
-    target_kbps = parse_bitrate_kbps(cfg.audio_bitrate)
-    matches_format = stream_matches_format(info, cfg.output_format)
+    target_kbps = parse_bitrate_kbps(config.audio_bitrate)
+    matches_format = stream_matches_format(info, config.output_format)
     needs_bitrate_probe = (
         source_kbps is None
         and matches_format
@@ -350,7 +340,7 @@ def download_track(
         source_kbps, target_kbps
     )
     needs_channel_probe = (
-        cfg.output_format == "opus"
+        config.output_format == "opus"
         and audio_channels is None
         and target_kbps is not None
         and target_kbps > OPUS_MAX_KBPS_PER_CHANNEL
@@ -360,8 +350,8 @@ def download_track(
     if not (needs_bitrate_probe or needs_channel_probe):
         decision = decide_encoding(
             info,
-            cfg.output_format,
-            cfg.audio_bitrate,
+            config.output_format,
+            config.audio_bitrate,
             source_kbps=source_kbps,
             audio_channels=audio_channels,
         )
@@ -377,8 +367,8 @@ def download_track(
                 tmp_audio,
                 headers,
                 tmpdir,
-                chunk_size=cfg.chunk_size_bytes,
-                connect_timeout=cfg.connect_timeout,
+                chunk_size=config.chunk_size_bytes,
+                connect_timeout=config.connect_timeout,
                 proxy=proxy,
             ):
                 break
@@ -395,8 +385,8 @@ def download_track(
                 audio_channels = probe_audio_channels(tmp_audio)
             decision = decide_encoding(
                 info,
-                cfg.output_format,
-                cfg.audio_bitrate,
+                config.output_format,
+                config.audio_bitrate,
                 source_kbps=source_kbps,
                 audio_channels=audio_channels,
             )
@@ -416,7 +406,7 @@ def download_track(
                 file=sys.stderr,
             )
             return TrackResult(sticky_artist, sticky_album, False)
-        out_file = os.path.join(target_dir, f"{file_title}.{cfg.output_format}")
+        out_file = os.path.join(target_dir, f"{file_title}.{config.output_format}")
 
         cmd = build_ffmpeg_cmd(
             tmp_audio,
@@ -425,7 +415,7 @@ def download_track(
             title=meta.title,
             artist=meta.artist,
             album=meta.album,
-            output_format=cfg.output_format,
+            output_format=config.output_format,
             bitrate=decision.target_bitrate or None,
         )
 

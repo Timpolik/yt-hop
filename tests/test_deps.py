@@ -151,7 +151,7 @@ class BuildYtDlpCmdTests(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual(build_yt_dlp_cmd(*args, **kwargs), expected)
 
-    def test_js_runtime_override_detection_skips_auto_resolution(self) -> None:
+    def test_js_runtime_override_detection(self) -> None:
         for args, expected in (
             (("--js-runtimes", "bun"), True),
             (("--js-runtimes=quickjs",), True),
@@ -160,11 +160,9 @@ class BuildYtDlpCmdTests(unittest.TestCase):
         ):
             self.assertEqual(has_js_runtime_override(args), expected)
 
-        with patch("yt_hop.deps.resolve_js_runtime") as mock_resolve:
-            custom_cmd = build_yt_dlp_cmd(
-                ["/usr/bin/yt-dlp"], None, extra_args=("--js-runtimes", "bun")
-            )
-        mock_resolve.assert_not_called()
+        custom_cmd = build_yt_dlp_cmd(
+            ["/usr/bin/yt-dlp"], "deno", extra_args=("--js-runtimes", "bun")
+        )
         self.assertEqual(
             custom_cmd,
             ["/usr/bin/yt-dlp", "--remote-components", "ejs:github", "--js-runtimes", "bun"],

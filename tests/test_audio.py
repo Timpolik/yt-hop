@@ -52,12 +52,10 @@ class AudioCodecAndEncodingTests(unittest.TestCase):
             ("mp3_320k", opus_155, "mp3", "320k", False, "320k", "transcoding"),
             ("opus_native_copy", opus_155, "opus", "auto", True, "", "copying stream"),
             ("opus_fallback_default", aac_129, "opus", "auto", False, "160k", "transcoding"),
-            ("norm_uppercase_k", aac_256, "m4a", "128K", False, "128k", "re-encoding"),
-            ("norm_lowercase_m", opus_155, "mp3", "1m", False, "1M", "transcoding"),
             ("opus_mono_clamp", {"acodec": "mp4a.40.2", "abr": 128.0, "audio_channels": 1}, "opus", "320k", False, "256k", "clamped from 320k"),
             ("opus_stereo_ok", {"acodec": "mp4a.40.2", "abr": 128.0, "audio_channels": 2}, "opus", "320k", False, "320k", "transcoding"),
-            ("opus_stereo_cap", {"acodec": "mp4a.40.2", "abr": 128.0, "audio_channels": 2}, "opus", "1m", False, "512k", "clamped from 1M"),
-            ("opus_max_ch_cap", {"acodec": "mp4a.40.2", "abr": 128.0, "audio_channels": 16}, "opus", "4m", False, "2048k", "clamped from 4M"),
+            ("opus_stereo_cap", {"acodec": "mp4a.40.2", "abr": 128.0, "audio_channels": 2}, "opus", "1M", False, "512k", "clamped from 1M"),
+            ("opus_max_ch_cap", {"acodec": "mp4a.40.2", "abr": 128.0, "audio_channels": 16}, "opus", "4M", False, "2048k", "clamped from 4M"),
         )
         for name, info, fmt, rate, expect_copy, expect_rate, reason_sub in cases:
             with self.subTest(case=name):

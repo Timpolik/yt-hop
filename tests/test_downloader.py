@@ -57,7 +57,7 @@ def _run_download_track(
             mocks[target] = stack.enter_context(patch(target, **kw))
         stack.enter_context(contextlib.redirect_stdout(stdout))
         stack.enter_context(contextlib.redirect_stderr(stderr))
-        dl_kwargs: dict[str, Any] = {"config": cfg}
+        dl_kwargs: dict[str, Any] = {"yt_dlp_cmd": ["/usr/bin/yt-dlp"], "config": cfg}
         if metadata_prompter is not None:
             dl_kwargs["metadata_prompter"] = metadata_prompter
         result = downloader.download_track(url, sticky[0], sticky[1], **dl_kwargs)
@@ -369,30 +369,6 @@ class DownloadTrackTests(unittest.TestCase):
                 )
                 self.assertTrue(res.succeeded)
                 self.assertEqual(mocks["download"].call_args.kwargs["proxy"], expected_proxy)
-
-    def test_download_track_builds_yt_dlp_cmd_from_config_when_omitted(self) -> None:
-        res, _, _, mocks = _run_download_track(
-            _track_info(abr=128.0),
-            config_kwargs={
-                "cookies_from_browser": "firefox",
-                "yt_dlp_args": ("--proxy", "socks5://127.0.0.1:1080"),
-            },
-            extra_patches={
-                "yt_hop.deps.resolve_yt_dlp": ["/usr/bin/yt-dlp"],
-                "yt_hop.deps.resolve_js_runtime": "deno",
-            },
-        )
-        self.assertTrue(res.succeeded)
-        self.assertEqual(
-            mocks["fetch"].call_args.kwargs["yt_dlp_cmd"],
-            [
-                "/usr/bin/yt-dlp", "--js-runtimes", "deno",
-                "--remote-components", "ejs:github",
-                "--proxy", "socks5://127.0.0.1:1080",
-                "--cookies-from-browser", "firefox",
-            ],
-        )
-        self.assertEqual(mocks["download"].call_args.kwargs["proxy"], "socks5://127.0.0.1:1080")
 
     def test_download_track_uses_config_and_probes_missing_bitrate_after_download(self) -> None:
         res, out, _, mocks = _run_download_track(
