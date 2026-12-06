@@ -42,6 +42,7 @@ _DEFAULT_TRANSCODE_BITRATES: dict[str, str] = {
 }
 _BITRATE_VBR_TOLERANCE = 0.08
 _OPUS_MAX_KBPS_PER_CHANNEL = 256
+_OPUS_MAX_CHANNELS = 8
 
 
 @dataclass(frozen=True)
@@ -484,7 +485,10 @@ def probe_audio_channels(path: str) -> int | None:
 def _clamp_opus_bitrate(
     normalized_rate: str, target_kbps: float, channels: int | None
 ) -> tuple[str, bool]:
-    effective_channels = channels if (channels is not None and channels >= 1) else 2
+    effective_channels = min(
+        channels if (channels is not None and channels >= 1) else 2,
+        _OPUS_MAX_CHANNELS,
+    )
     max_kbps = effective_channels * _OPUS_MAX_KBPS_PER_CHANNEL
     if target_kbps > max_kbps:
         return f"{max_kbps}k", True

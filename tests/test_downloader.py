@@ -343,6 +343,15 @@ class FormatAndBitrateBehaviorTests(unittest.TestCase):
         self.assertEqual(d_opus_stereo_cap.target_bitrate, "512k")
         self.assertIn("clamped from 1M", d_opus_stereo_cap.reason)
 
+        d_opus_max_ch_cap = downloader.decide_encoding(
+            {"acodec": "mp4a.40.2", "abr": 128.0, "audio_channels": 16},
+            "opus",
+            "4m",
+        )
+        self.assertFalse(d_opus_max_ch_cap.copy_stream)
+        self.assertEqual(d_opus_max_ch_cap.target_bitrate, "2048k")
+        self.assertIn("clamped from 4M", d_opus_max_ch_cap.reason)
+
     def test_build_ffmpeg_cmd_for_mp3_and_opus(self) -> None:
         mp3_cmd = downloader.build_ffmpeg_cmd(
             "/tmp/in",
