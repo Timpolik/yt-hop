@@ -388,6 +388,31 @@ class DownloaderHelperTests(unittest.TestCase):
                 True,
                 b"abcdef",
             ),
+            (
+                "missing_chunk_file_on_304_fails",
+                [
+                    (None, "HTTP/1.1 304 Not Modified\r\n"),
+                ],
+                False,
+                None,
+            ),
+            (
+                "stale_chunk_removed_and_304_after_unknown_total_fails",
+                [
+                    (b"abcd", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/*\r\n"),
+                    (None, "HTTP/1.1 304 Not Modified\r\n"),
+                ],
+                False,
+                None,
+            ),
+            (
+                "non_206_with_content_range_fails",
+                [
+                    (b"abcd", "HTTP/1.1 200 OK\r\nContent-Range: bytes 0-3/4\r\n"),
+                ],
+                False,
+                None,
+            ),
         )
         for name, responses, expected_ok, expected_body in cases:
             with self.subTest(case=name), tempfile.TemporaryDirectory() as tmpdir:
@@ -398,8 +423,9 @@ class DownloaderHelperTests(unittest.TestCase):
 
                 def fake_curl(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[bytes]:
                     body, hdrs = next(it)
-                    with open(chunk_path, "wb") as f:
-                        f.write(body)
+                    if body is not None:
+                        with open(chunk_path, "wb") as f:
+                            f.write(body)
                     with open(hdr_path, "w", encoding="latin-1") as f:
                         f.write(hdrs)
                     return subprocess.CompletedProcess(cmd, 0)

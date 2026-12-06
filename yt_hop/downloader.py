@@ -264,8 +264,9 @@ def download_chunked(
     expected_total: int | None = None
     with open(dest, "wb") as out_f:
         while True:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(hdr_path)
+            for tmp_path in (hdr_path, chunk_path):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(tmp_path)
             end = start + chunk_size - 1
             res = subprocess.run(
                 [
@@ -284,16 +285,16 @@ def download_chunked(
             if res.returncode != 0:
                 break
 
-            chunk_len = os.path.getsize(chunk_path)
+            status, content_range = _parse_response_headers(hdr_path)
+            chunk_len = os.path.getsize(chunk_path) if os.path.exists(chunk_path) else 0
             if chunk_len == 0:
-                if start > 0 and expected_total is None:
+                if start > 0 and expected_total is None and status in (None, 200, 204):
                     return True
                 break
 
             with open(chunk_path, "rb") as chunk_f:
                 shutil.copyfileobj(chunk_f, out_f)
 
-            status, content_range = _parse_response_headers(hdr_path)
             if content_range is None:
                 # Server ignored Range and returned the full body (HTTP 200)
                 if start == 0 and (status is None or status == 200):
@@ -302,7 +303,8 @@ def download_chunked(
 
             cr_start, cr_end, total = content_range
             if (
-                cr_start != start
+                (status is not None and status != 206)
+                or cr_start != start
                 or cr_end < cr_start
                 or chunk_len != cr_end - cr_start + 1
                 or (total is not None and cr_end >= total)
