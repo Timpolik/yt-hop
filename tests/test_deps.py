@@ -1,5 +1,5 @@
 import importlib
-import os
+from pathlib import Path
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -29,47 +29,42 @@ def _flags_with_safe_path(safe_path: bool) -> SimpleNamespace:
 
 
 class ResolveYtDlpTests(unittest.TestCase):
-    def test_prefers_active_python_module_when_installed(self) -> None:
-        spec = SimpleNamespace(origin="/venv/site-packages/yt_dlp/__init__.py")
-        with (
-            patch("yt_hop.deps._find_safe_spec", return_value=spec),
-            patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
-        ):
-            self.assertEqual(resolve_yt_dlp(), [sys.executable, "-P", "-m", "yt_dlp"])
-
-    def test_falls_back_to_path_when_module_absent(self) -> None:
-        with (
-            patch("yt_hop.deps._find_safe_spec", return_value=None),
-            patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
-        ):
-            self.assertEqual(resolve_yt_dlp(), ["/usr/bin/yt-dlp"])
-
-    def test_ignores_namespace_package_without_origin(self) -> None:
-        namespace_spec = SimpleNamespace(origin=None)
-        with (
-            patch("yt_hop.deps._find_safe_spec", return_value=namespace_spec),
-            patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
-        ):
-            self.assertEqual(resolve_yt_dlp(), ["/usr/bin/yt-dlp"])
-
-    def test_returns_none_when_neither_module_nor_path_exists(self) -> None:
-        with (
-            patch("yt_hop.deps._find_safe_spec", return_value=None),
-            patch("yt_hop.deps.shutil.which", return_value=None),
-        ):
-            self.assertIsNone(resolve_yt_dlp())
+    def test_resolves_module_or_path_fallback(self) -> None:
+        cases = (
+            (
+                "prefers_active_module",
+                SimpleNamespace(origin="/venv/site-packages/yt_dlp/__init__.py"),
+                "/usr/bin/yt-dlp",
+                [sys.executable, "-P", "-m", "yt_dlp"],
+            ),
+            ("falls_back_to_path", None, "/usr/bin/yt-dlp", ["/usr/bin/yt-dlp"]),
+            (
+                "ignores_namespace_pkg",
+                SimpleNamespace(origin=None),
+                "/usr/bin/yt-dlp",
+                ["/usr/bin/yt-dlp"],
+            ),
+            ("returns_none_when_absent", None, None, None),
+        )
+        for name, spec, which_val, expected in cases:
+            with (
+                self.subTest(case=name),
+                patch("yt_hop.deps._find_safe_spec", return_value=spec),
+                patch("yt_hop.deps.shutil.which", return_value=which_val),
+            ):
+                self.assertEqual(resolve_yt_dlp(), expected)
 
     def test_ignores_cwd_module_and_package_when_not_in_safe_path(self) -> None:
         for layout in ("file", "package"):
             with self.subTest(layout=layout), tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
                 if layout == "file":
-                    with open(os.path.join(tmpdir, "yt_dlp.py"), "w", encoding="utf-8") as f:
-                        f.write("# stray cwd file\n")
+                    (root / "yt_dlp.py").write_text("# stray cwd file\n", encoding="utf-8")
                 else:
-                    pkg_dir = os.path.join(tmpdir, "yt_dlp")
-                    os.makedirs(pkg_dir)
-                    with open(os.path.join(pkg_dir, "__init__.py"), "w", encoding="utf-8") as f:
-                        f.write("# stray cwd package\n")
+                    (root / "yt_dlp").mkdir()
+                    (root / "yt_dlp" / "__init__.py").write_text(
+                        "# stray cwd package\n", encoding="utf-8"
+                    )
                 importlib.invalidate_caches()
                 with (
                     patch.object(sys, "path", [tmpdir]),
@@ -81,133 +76,90 @@ class ResolveYtDlpTests(unittest.TestCase):
 
     def test_finds_safe_path_package_behind_cwd_shadow(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            cwd_dir = os.path.join(tmpdir, "cwd")
-            site_dir = os.path.join(tmpdir, "site")
-            os.makedirs(cwd_dir)
-            os.makedirs(os.path.join(site_dir, "yt_dlp"))
-            with open(os.path.join(cwd_dir, "yt_dlp.py"), "w", encoding="utf-8") as f:
-                f.write("# stray cwd file\n")
-            site_init = os.path.join(site_dir, "yt_dlp", "__init__.py")
-            with open(site_init, "w", encoding="utf-8") as f:
-                f.write("# real site package\n")
+            root = Path(tmpdir)
+            cwd_dir, site_dir = root / "cwd", root / "site"
+            cwd_dir.mkdir()
+            (site_dir / "yt_dlp").mkdir(parents=True)
+            (cwd_dir / "yt_dlp.py").write_text("# stray cwd file\n", encoding="utf-8")
+            site_init = site_dir / "yt_dlp" / "__init__.py"
+            site_init.write_text("# real site package\n", encoding="utf-8")
             importlib.invalidate_caches()
             with (
-                patch.object(sys, "path", [cwd_dir, site_dir]),
+                patch.object(sys, "path", [str(cwd_dir), str(site_dir)]),
                 patch.object(sys, "flags", _flags_with_safe_path(False)),
                 patch("yt_hop.deps.shutil.which", return_value="/usr/bin/yt-dlp"),
             ):
                 spec = _find_safe_spec("yt_dlp")
                 self.assertIsNotNone(spec)
-                self.assertEqual(spec.origin, site_init)
-                self.assertEqual(
-                    resolve_yt_dlp(), [sys.executable, "-P", "-m", "yt_dlp"]
-                )
+                self.assertEqual(spec.origin, str(site_init))
+                self.assertEqual(resolve_yt_dlp(), [sys.executable, "-P", "-m", "yt_dlp"])
 
 
 class ResolveJsRuntimeTests(unittest.TestCase):
-    def test_prefers_deno_over_node(self) -> None:
-        available = {"deno": "/usr/bin/deno", "node": "/usr/bin/node"}
-        with patch("yt_hop.deps.shutil.which", side_effect=available.get):
-            self.assertEqual(resolve_js_runtime(), "deno")
-
-    def test_falls_back_to_node_when_deno_absent(self) -> None:
-        available = {"node": "/usr/bin/node"}
-        with patch("yt_hop.deps.shutil.which", side_effect=available.get):
-            self.assertEqual(resolve_js_runtime(), "node")
-
-    def test_returns_none_when_no_js_runtime_installed(self) -> None:
-        with patch("yt_hop.deps.shutil.which", return_value=None):
-            self.assertIsNone(resolve_js_runtime())
+    def test_resolves_js_runtime_priority(self) -> None:
+        cases = (
+            ("prefers_deno", {"deno": "/usr/bin/deno", "node": "/usr/bin/node"}, "deno"),
+            ("falls_back_to_node", {"node": "/usr/bin/node"}, "node"),
+            ("none_installed", {}, None),
+        )
+        for name, available, expected in cases:
+            with (
+                self.subTest(case=name),
+                patch("yt_hop.deps.shutil.which", side_effect=available.get),
+            ):
+                self.assertEqual(resolve_js_runtime(), expected)
 
 
 class BuildYtDlpCmdTests(unittest.TestCase):
-    def test_builds_command_with_explicit_prefix_and_runtime(self) -> None:
-        cmd = build_yt_dlp_cmd(["/venv/bin/python", "-P", "-m", "yt_dlp"], "deno")
-        self.assertEqual(
-            cmd,
-            [
-                "/venv/bin/python",
-                "-P",
-                "-m",
-                "yt_dlp",
-                "--js-runtimes",
-                "deno",
-                "--remote-components",
-                "ejs:github",
-            ],
+    def test_builds_command_variants(self) -> None:
+        cases = (
+            (
+                "module_and_deno",
+                (["/venv/bin/python", "-P", "-m", "yt_dlp"], "deno"),
+                {},
+                ["/venv/bin/python", "-P", "-m", "yt_dlp", "--js-runtimes", "deno", "--remote-components", "ejs:github"],
+            ),
+            (
+                "path_and_node",
+                (["/usr/bin/yt-dlp"], "node"),
+                {},
+                ["/usr/bin/yt-dlp", "--js-runtimes", "node", "--remote-components", "ejs:github"],
+            ),
+            (
+                "extra_args_and_cookies",
+                (["/usr/bin/yt-dlp"], "deno"),
+                {"cookies_from_browser": "firefox", "extra_args": ("--proxy", "socks5://127.0.0.1:1080")},
+                ["/usr/bin/yt-dlp", "--js-runtimes", "deno", "--remote-components", "ejs:github", "--proxy", "socks5://127.0.0.1:1080", "--cookies-from-browser", "firefox"],
+            ),
+            (
+                "user_runtime_and_remote_override",
+                (["/usr/bin/yt-dlp"], "deno"),
+                {"extra_args": ("--js-runtimes", "node", "--remote-components=ejs:npm")},
+                ["/usr/bin/yt-dlp", "--js-runtimes", "node", "--remote-components=ejs:npm"],
+            ),
+            (
+                "no_runtime_and_no_remote_flags",
+                (["/usr/bin/yt-dlp"], "deno"),
+                {"extra_args": ("--no-js-runtimes", "--no-remote-components")},
+                ["/usr/bin/yt-dlp", "--no-js-runtimes", "--no-remote-components"],
+            ),
         )
+        for name, args, kwargs, expected in cases:
+            with self.subTest(case=name):
+                self.assertEqual(build_yt_dlp_cmd(*args, **kwargs), expected)
 
-    def test_builds_command_with_node_runtime(self) -> None:
-        cmd = build_yt_dlp_cmd(["/usr/bin/yt-dlp"], "node")
-        self.assertEqual(
-            cmd,
-            [
-                "/usr/bin/yt-dlp",
-                "--js-runtimes",
-                "node",
-                "--remote-components",
-                "ejs:github",
-            ],
-        )
-
-    def test_appends_extra_args_and_cookies_without_breaking_auto_runtime(self) -> None:
-        cmd = build_yt_dlp_cmd(
-            ["/usr/bin/yt-dlp"],
-            "deno",
-            cookies_from_browser="firefox",
-            extra_args=("--proxy", "socks5://127.0.0.1:1080"),
-        )
-        self.assertEqual(
-            cmd,
-            [
-                "/usr/bin/yt-dlp",
-                "--js-runtimes",
-                "deno",
-                "--remote-components",
-                "ejs:github",
-                "--proxy",
-                "socks5://127.0.0.1:1080",
-                "--cookies-from-browser",
-                "firefox",
-            ],
-        )
-
-    def test_respects_user_js_runtime_and_remote_component_overrides(self) -> None:
-        cmd = build_yt_dlp_cmd(
-            ["/usr/bin/yt-dlp"],
-            "deno",
-            extra_args=("--js-runtimes", "node", "--remote-components=ejs:npm"),
-        )
-        self.assertEqual(
-            cmd,
-            [
-                "/usr/bin/yt-dlp",
-                "--js-runtimes",
-                "node",
-                "--remote-components=ejs:npm",
-            ],
-        )
-
-        no_flags_cmd = build_yt_dlp_cmd(
-            ["/usr/bin/yt-dlp"],
-            "deno",
-            extra_args=("--no-js-runtimes", "--no-remote-components"),
-        )
-        self.assertEqual(
-            no_flags_cmd,
-            ["/usr/bin/yt-dlp", "--no-js-runtimes", "--no-remote-components"],
-        )
-
-        self.assertTrue(has_js_runtime_override(("--js-runtimes", "bun")))
-        self.assertTrue(has_js_runtime_override(("--js-runtimes=quickjs",)))
-        self.assertTrue(has_js_runtime_override(("--no-js-runtimes",)))
-        self.assertFalse(has_js_runtime_override(("--proxy", "socks5://127.0.0.1:1080")))
+    def test_js_runtime_override_detection_skips_auto_resolution(self) -> None:
+        for args, expected in (
+            (("--js-runtimes", "bun"), True),
+            (("--js-runtimes=quickjs",), True),
+            (("--no-js-runtimes",), True),
+            (("--proxy", "socks5://127.0.0.1:1080"), False),
+        ):
+            self.assertEqual(has_js_runtime_override(args), expected)
 
         with patch("yt_hop.deps.resolve_js_runtime") as mock_resolve:
             custom_cmd = build_yt_dlp_cmd(
-                ["/usr/bin/yt-dlp"],
-                None,
-                extra_args=("--js-runtimes", "bun"),
+                ["/usr/bin/yt-dlp"], None, extra_args=("--js-runtimes", "bun")
             )
         mock_resolve.assert_not_called()
         self.assertEqual(
@@ -218,11 +170,7 @@ class BuildYtDlpCmdTests(unittest.TestCase):
 
 class CheckDependenciesTests(unittest.TestCase):
     def test_succeeds_when_all_download_tools_present(self) -> None:
-        available = {
-            "curl": "/usr/bin/curl",
-            "ffmpeg": "/usr/bin/ffmpeg",
-            "node": "/usr/bin/node",
-        }
+        available = {"curl": "/usr/bin/curl", "ffmpeg": "/usr/bin/ffmpeg", "node": "/usr/bin/node"}
         spec = SimpleNamespace(origin="/venv/site-packages/yt_dlp/__init__.py")
         with (
             patch("yt_hop.deps._find_safe_spec", return_value=spec),
@@ -232,31 +180,25 @@ class CheckDependenciesTests(unittest.TestCase):
 
         self.assertEqual(deps.yt_dlp, (sys.executable, "-P", "-m", "yt_dlp"))
         self.assertEqual(deps.js_runtime, "node")
-        self.assertEqual(
-            deps.executables,
-            {"curl": "/usr/bin/curl", "ffmpeg": "/usr/bin/ffmpeg"},
-        )
+        self.assertEqual(deps.executables, {"curl": "/usr/bin/curl", "ffmpeg": "/usr/bin/ffmpeg"})
 
     def test_reports_all_missing_tools_in_one_error(self) -> None:
         with (
             patch("yt_hop.deps._find_safe_spec", return_value=None),
             patch("yt_hop.deps.shutil.which", return_value=None),
+            self.assertRaises(MissingDependenciesError) as ctx,
         ):
-            with self.assertRaises(MissingDependenciesError) as ctx:
-                check_dependencies(DOWNLOAD_TOOLS)
+            check_dependencies(DOWNLOAD_TOOLS)
 
         self.assertEqual(ctx.exception.missing, DOWNLOAD_TOOLS)
         msg = str(ctx.exception)
-        self.assertIn("yt-dlp", msg)
-        self.assertIn("curl", msg)
-        self.assertIn("ffmpeg", msg)
-        self.assertIn("deno or node", msg)
+        for expected in ("yt-dlp", "curl", "ffmpeg", "deno or node"):
+            self.assertIn(expected, msg)
 
     def test_scoped_check_ignores_unrelated_tools(self) -> None:
-        available = {"ffmpeg": "/usr/bin/ffmpeg"}
         with (
             patch("yt_hop.deps._find_safe_spec", return_value=None),
-            patch("yt_hop.deps.shutil.which", side_effect=available.get),
+            patch("yt_hop.deps.shutil.which", side_effect={"ffmpeg": "/usr/bin/ffmpeg"}.get),
         ):
             deps = check_dependencies(("ffmpeg",))
 
