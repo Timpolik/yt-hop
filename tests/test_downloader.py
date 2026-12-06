@@ -119,6 +119,7 @@ class DownloaderHelperTests(unittest.TestCase):
     def test_parse_content_range_handles_last_header_and_unknown_total(self) -> None:
         cases = (
             ("HTTP/1.1 302 Found\r\n\r\nHTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-99/250\r\n", (0, 99, 250)),
+            ("HTTP/1.1 302 Found\r\nContent-Range: bytes 0-99/250\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 50\r\n", None),
             ("content-range: bytes 100-199/*\r\n", (100, 199, None)),
             ("HTTP/1.1 200 OK\r\nContent-Length: 50\r\n", None),
         )
@@ -324,6 +325,66 @@ class DownloaderHelperTests(unittest.TestCase):
                 ],
                 False,
                 None,
+            ),
+            (
+                "zero_byte_chunk_after_known_total_fails",
+                [
+                    (b"abcd", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/8\r\n"),
+                    (b"", "HTTP/1.1 204 No Content\r\n"),
+                ],
+                False,
+                None,
+            ),
+            (
+                "zero_byte_chunk_with_unknown_total_succeeds",
+                [
+                    (b"abcd", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/*\r\n"),
+                    (b"", "HTTP/1.1 204 No Content\r\n"),
+                ],
+                True,
+                b"abcd",
+            ),
+            (
+                "cr_end_past_total_fails",
+                [
+                    (b"abcdef", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-5/4\r\n"),
+                ],
+                False,
+                None,
+            ),
+            (
+                "total_changes_mid_download_fails",
+                [
+                    (b"abcd", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/8\r\n"),
+                    (b"ef", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/6\r\n"),
+                ],
+                False,
+                None,
+            ),
+            (
+                "total_becomes_unknown_mid_download_fails",
+                [
+                    (b"abcd", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/8\r\n"),
+                    (b"ef", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/*\r\n"),
+                ],
+                False,
+                None,
+            ),
+            (
+                "http_206_without_content_range_fails",
+                [
+                    (b"abcd", "HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\n"),
+                ],
+                False,
+                None,
+            ),
+            (
+                "http_200_full_body_succeeds",
+                [
+                    (b"abcdef", "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n"),
+                ],
+                True,
+                b"abcdef",
             ),
         )
         for name, responses, expected_ok, expected_body in cases:

@@ -207,19 +207,29 @@ def fetch_track_info(
     return None
 
 
-def parse_content_range(hdr_path: str) -> tuple[int, int, int | None] | None:
+def _parse_response_headers(
+    hdr_path: str,
+) -> tuple[int | None, tuple[int, int, int | None] | None]:
     if not os.path.exists(hdr_path):
-        return None
+        return None, None
     with open(hdr_path, encoding="latin-1") as f:
         text = f.read()
+    blocks = [b for b in re.split(r"\r?\n\r?\n", text.strip()) if b.strip()]
+    block = blocks[-1] if blocks else ""
+    status_match = re.match(r"(?i)^HTTP/\S+\s+(\d{3})\b", block)
+    status = int(status_match.group(1)) if status_match else None
     matches = re.findall(
-        r"(?im)^content-range:\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", text
+        r"(?im)^content-range:\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", block
     )
     if not matches:
-        return None
+        return status, None
     start_s, end_s, total_s = matches[-1]
     total = None if total_s == "*" else int(total_s)
-    return int(start_s), int(end_s), total
+    return status, (int(start_s), int(end_s), total)
+
+
+def parse_content_range(hdr_path: str) -> tuple[int, int, int | None] | None:
+    return _parse_response_headers(hdr_path)[1]
 
 
 def _extract_proxy_arg(args: Sequence[str]) -> str | None:
@@ -251,6 +261,7 @@ def download_chunked(
         os.remove(dest)
 
     start = 0
+    expected_total: int | None = None
     with open(dest, "wb") as out_f:
         while True:
             with contextlib.suppress(FileNotFoundError):
@@ -274,17 +285,17 @@ def download_chunked(
 
             chunk_len = os.path.getsize(chunk_path)
             if chunk_len == 0:
-                if start > 0:
+                if start > 0 and expected_total is None:
                     return True
                 break
 
             with open(chunk_path, "rb") as chunk_f:
                 shutil.copyfileobj(chunk_f, out_f)
 
-            content_range = parse_content_range(hdr_path)
+            status, content_range = _parse_response_headers(hdr_path)
             if content_range is None:
                 # Server ignored Range and returned the full body (HTTP 200)
-                if start == 0:
+                if start == 0 and (status is None or status == 200):
                     return True
                 break
 
@@ -293,10 +304,13 @@ def download_chunked(
                 cr_start != start
                 or cr_end < cr_start
                 or chunk_len != cr_end - cr_start + 1
+                or (total is not None and cr_end >= total)
+                or (expected_total is not None and total != expected_total)
             ):
                 break
             if total is not None:
-                if cr_end + 1 >= total:
+                expected_total = total
+                if cr_end + 1 == total:
                     return True
                 start = cr_end + 1
             else:
