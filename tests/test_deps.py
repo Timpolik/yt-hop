@@ -12,7 +12,10 @@ from yt_hop.deps import (
     _find_safe_spec,
     build_yt_dlp_cmd,
     check_dependencies,
+    has_active_cli_flag,
+    has_cli_flag,
     has_js_runtime_override,
+    iter_cli_flag_values,
     resolve_js_runtime,
     resolve_yt_dlp,
 )
@@ -166,6 +169,12 @@ class BuildYtDlpCmdTests(unittest.TestCase):
             custom_cmd,
             ["/usr/bin/yt-dlp", "--remote-components", "ejs:github", "--js-runtimes", "bun"],
         )
+
+    def test_cli_flag_helpers_stop_at_double_dash_separator(self) -> None:
+        args = ["--proxy", "http://a", "--cookies", "c.txt", "--", "--proxy", "http://b", "--no-cookies", "--js-runtimes", "bun"]
+        self.assertEqual(iter_cli_flag_values(args, "--proxy"), ["http://a"])
+        self.assertTrue(has_active_cli_flag(args, "--cookies", "--no-cookies"))
+        self.assertFalse(has_cli_flag(args, "--js-runtimes"))
 
 
 class CheckDependenciesTests(unittest.TestCase):

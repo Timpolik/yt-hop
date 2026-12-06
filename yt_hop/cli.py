@@ -2,7 +2,6 @@ import argparse
 import errno
 import os
 import stat
-import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -29,7 +28,7 @@ from yt_hop.deps import (
     check_dependencies,
     has_js_runtime_override,
 )
-from yt_hop.downloader import download_track
+from yt_hop.downloader import download_track, fetch_playlist_urls
 
 _EPILOG = """\
 configuration subcommands:
@@ -460,29 +459,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         input_url = args.url
         if "/playlist" in input_url:
-            try:
-                ids = subprocess.check_output(
-                    [
-                        *yt_dlp_cmd,
-                        "--flat-playlist",
-                        "--print", "id",
-                        "--",
-                        input_url,
-                    ],
-                    text=True,
-                ).splitlines()
-            except subprocess.CalledProcessError:
+            urls = fetch_playlist_urls(input_url, yt_dlp_cmd=yt_dlp_cmd)
+            if urls is None:
                 print(
                     f"ERROR: Failed to fetch playlist: {input_url}",
                     file=sys.stderr,
                 )
                 return 1
-            host = (
-                "music.youtube.com"
-                if "music.youtube.com" in input_url
-                else "www.youtube.com"
-            )
-            urls = [f"https://{host}/watch?v={vid.strip()}" for vid in ids if vid.strip()]
             print(f"Found {len(urls)} tracks in playlist.")
         else:
             urls = [input_url]

@@ -2,7 +2,6 @@ import contextlib
 import io
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -90,13 +89,13 @@ class CliRuntimeBehaviorTests(_IsolatedConfigTestCase):
                 side_effect=MissingDependenciesError(("ffmpeg", "js-runtime")),
             ),
             patch("yt_hop.cli.download_track") as mock_download,
-            patch("yt_hop.cli.subprocess.check_output") as mock_subproc,
+            patch("yt_hop.cli.fetch_playlist_urls") as mock_playlist,
         ):
             rc, _, err = self.run_cli([_VIDEO_URL])
 
         self.assertEqual(rc, 1)
         mock_download.assert_not_called()
-        mock_subproc.assert_not_called()
+        mock_playlist.assert_not_called()
         self.assertIn("ffmpeg", err)
         self.assertIn("deno or node", err)
 
@@ -147,9 +146,13 @@ class CliRuntimeBehaviorTests(_IsolatedConfigTestCase):
         expected_cmd = [
             "/usr/bin/yt-dlp", "--js-runtimes", "node", "--remote-components", "ejs:github",
         ]
+        playlist_urls = [
+            "https://music.youtube.com/watch?v=id1",
+            "https://music.youtube.com/watch?v=id2",
+        ]
         with (
             patch("yt_hop.cli.check_dependencies", return_value=_resolved_deps(js_runtime="node")),
-            patch("yt_hop.cli.subprocess.check_output", return_value="id1\nid2\n") as mock_co,
+            patch("yt_hop.cli.fetch_playlist_urls", return_value=playlist_urls) as mock_fetch,
             patch(
                 "yt_hop.cli.download_track",
                 side_effect=[
@@ -161,9 +164,9 @@ class CliRuntimeBehaviorTests(_IsolatedConfigTestCase):
             rc, _, _ = self.run_cli(["https://music.youtube.com/playlist?list=PL123"])
 
         self.assertEqual(rc, 0)
-        mock_co.assert_called_once_with(
-            [*expected_cmd, "--flat-playlist", "--print", "id", "--", "https://music.youtube.com/playlist?list=PL123"],
-            text=True,
+        mock_fetch.assert_called_once_with(
+            "https://music.youtube.com/playlist?list=PL123",
+            yt_dlp_cmd=expected_cmd,
         )
         self.assertEqual(mock_download.call_count, 2)
         self.assertEqual(mock_download.call_args_list[0].args, ("https://music.youtube.com/watch?v=id1", "", ""))
@@ -171,6 +174,10 @@ class CliRuntimeBehaviorTests(_IsolatedConfigTestCase):
         self.assertEqual(mock_download.call_args_list[0].kwargs, {"yt_dlp_cmd": expected_cmd, "config": Config()})
 
     def test_playlist_partial_failure_returns_0_and_all_failed_returns_1(self) -> None:
+        playlist_urls = [
+            "https://www.youtube.com/watch?v=id1",
+            "https://www.youtube.com/watch?v=id2",
+        ]
         cases = (
             ("partial_failure", [TrackResult("", "", False), TrackResult("Artist B", "Album B", True)], 0),
             ("all_failed", [TrackResult("", "", False), TrackResult("", "", False)], 1),
@@ -179,7 +186,7 @@ class CliRuntimeBehaviorTests(_IsolatedConfigTestCase):
             with (
                 self.subTest(case=name),
                 patch("yt_hop.cli.check_dependencies", return_value=_resolved_deps(js_runtime="node")),
-                patch("yt_hop.cli.subprocess.check_output", return_value="id1\nid2\n"),
+                patch("yt_hop.cli.fetch_playlist_urls", return_value=playlist_urls),
                 patch("yt_hop.cli.download_track", side_effect=results),
             ):
                 rc, _, _ = self.run_cli(["https://www.youtube.com/playlist?list=PL123"])
@@ -188,10 +195,7 @@ class CliRuntimeBehaviorTests(_IsolatedConfigTestCase):
     def test_playlist_fetch_failure_returns_1(self) -> None:
         with (
             patch("yt_hop.cli.check_dependencies", return_value=_resolved_deps(js_runtime="node")),
-            patch(
-                "yt_hop.cli.subprocess.check_output",
-                side_effect=subprocess.CalledProcessError(1, "yt-dlp"),
-            ),
+            patch("yt_hop.cli.fetch_playlist_urls", return_value=None),
         ):
             rc, _, err = self.run_cli(["https://www.youtube.com/playlist?list=BAD"])
         self.assertEqual(rc, 1)

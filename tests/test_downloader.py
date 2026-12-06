@@ -206,6 +206,34 @@ class DownloaderHelperTests(unittest.TestCase):
             else:
                 self.assertNotIn("youtube:player_client=visionos", cmd)
 
+    def test_fetch_playlist_urls_expands_ids_and_preserves_host(self) -> None:
+        yt_dlp_cmd = ["/usr/bin/yt-dlp", "--js-runtimes", "node"]
+        for playlist_url, expected_host in (
+            ("https://music.youtube.com/playlist?list=PL123", "music.youtube.com"),
+            ("https://www.youtube.com/playlist?list=PL123", "www.youtube.com"),
+        ):
+            with (
+                self.subTest(playlist_url=playlist_url),
+                patch("yt_hop.downloader.subprocess.check_output", return_value="id1\n\n id2 \n") as mock_co,
+            ):
+                urls = downloader.fetch_playlist_urls(playlist_url, yt_dlp_cmd=yt_dlp_cmd)
+            self.assertEqual(
+                urls,
+                [f"https://{expected_host}/watch?v=id1", f"https://{expected_host}/watch?v=id2"],
+            )
+            mock_co.assert_called_once_with(
+                [*yt_dlp_cmd, "--flat-playlist", "--print", "id", "--", playlist_url],
+                text=True,
+            )
+
+        with patch(
+            "yt_hop.downloader.subprocess.check_output",
+            side_effect=subprocess.CalledProcessError(1, "yt-dlp"),
+        ):
+            self.assertIsNone(
+                downloader.fetch_playlist_urls("https://www.youtube.com/playlist?list=BAD", yt_dlp_cmd=yt_dlp_cmd)
+            )
+
     def test_download_chunked_applies_custom_chunk_size_and_connect_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             dest, chunk_path = os.path.join(tmpdir, "out"), os.path.join(tmpdir, "chunk")

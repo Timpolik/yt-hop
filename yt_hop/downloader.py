@@ -34,7 +34,7 @@ from yt_hop.config import (
     Config,
     parse_bitrate_kbps,
 )
-from yt_hop.deps import build_yt_dlp_cmd
+from yt_hop.deps import build_yt_dlp_cmd, has_active_cli_flag, iter_cli_flag_values
 
 _ = readline  # mark side-effect import as used
 
@@ -100,37 +100,43 @@ def build_candidates(primary_url: str) -> list[str]:
 
 
 def _has_youtube_extractor_args(yt_dlp_cmd: Sequence[str]) -> bool:
-    args = list(yt_dlp_cmd)
-    for idx, arg in enumerate(args):
-        val: str | None = None
-        if arg == "--extractor-args" and idx + 1 < len(args):
-            val = args[idx + 1]
-        elif arg.startswith("--extractor-args="):
-            val = arg.split("=", 1)[1]
-        if (
-            val is not None
-            and ":" in val
-            and val.split(":", 1)[0].strip().lower() == "youtube"
-        ):
-            return True
-    return False
+    return any(
+        ":" in val and val.split(":", 1)[0].strip().lower() == "youtube"
+        for val in iter_cli_flag_values(yt_dlp_cmd, "--extractor-args")
+    )
 
 
 def _has_cookie_override(yt_dlp_cmd: Sequence[str]) -> bool:
-    has_browser = False
-    has_file = False
-    for arg in yt_dlp_cmd:
-        if arg == "--cookies-from-browser" or arg.startswith(
-            "--cookies-from-browser="
-        ):
-            has_browser = True
-        elif arg == "--no-cookies-from-browser":
-            has_browser = False
-        elif arg == "--cookies" or arg.startswith("--cookies="):
-            has_file = True
-        elif arg == "--no-cookies":
-            has_file = False
-    return has_browser or has_file
+    return has_active_cli_flag(
+        yt_dlp_cmd, "--cookies-from-browser", "--no-cookies-from-browser"
+    ) or has_active_cli_flag(yt_dlp_cmd, "--cookies", "--no-cookies")
+
+
+def fetch_playlist_urls(
+    playlist_url: str,
+    yt_dlp_cmd: Sequence[str] | None = None,
+) -> list[str] | None:
+    """Expand a YouTube / YouTube Music playlist URL into individual watch URLs."""
+    base_yt_dlp = list(yt_dlp_cmd) if yt_dlp_cmd is not None else build_yt_dlp_cmd()
+    try:
+        ids = subprocess.check_output(
+            [
+                *base_yt_dlp,
+                "--flat-playlist",
+                "--print", "id",
+                "--",
+                playlist_url,
+            ],
+            text=True,
+        ).splitlines()
+    except subprocess.CalledProcessError:
+        return None
+    host = (
+        "music.youtube.com"
+        if "music.youtube.com" in playlist_url
+        else "www.youtube.com"
+    )
+    return [f"https://{host}/watch?v={vid.strip()}" for vid in ids if vid.strip()]
 
 
 def fetch_track_info(
@@ -190,21 +196,8 @@ def parse_content_range(hdr_path: str) -> tuple[int, int, int | None] | None:
 
 def _extract_proxy_arg(args: Sequence[str]) -> str | None:
     """Return the last --proxy value specified in yt-dlp args, or None if unset."""
-    tokens = list(args)
-    proxy: str | None = None
-    idx = 0
-    while idx < len(tokens):
-        tok = tokens[idx]
-        if tok == "--":
-            break
-        if tok == "--proxy" and idx + 1 < len(tokens):
-            proxy = tokens[idx + 1]
-            idx += 2
-            continue
-        if tok.startswith("--proxy="):
-            proxy = tok.split("=", 1)[1]
-        idx += 1
-    return proxy
+    values = iter_cli_flag_values(args, "--proxy")
+    return values[-1] if values else None
 
 
 def download_chunked(

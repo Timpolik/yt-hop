@@ -68,14 +68,58 @@ def resolve_js_runtime() -> str | None:
     return next((r for r in JS_RUNTIMES if shutil.which(r)), None)
 
 
-def _has_cli_flag(args: Sequence[str], *flags: str) -> bool:
+def _args_before_separator(args: Sequence[str]) -> list[str]:
+    tokens = list(args)
+    try:
+        return tokens[: tokens.index("--")]
+    except ValueError:
+        return tokens
+
+
+def iter_cli_flag_values(args: Sequence[str], flag: str) -> list[str]:
+    """Return values passed to `--flag VALUE` or `--flag=VALUE` before `--`."""
+    tokens = _args_before_separator(args)
+    prefix = f"{flag}="
+    values: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == flag and idx + 1 < len(tokens):
+            values.append(tokens[idx + 1])
+            idx += 2
+            continue
+        if tok.startswith(prefix):
+            values.append(tok[len(prefix) :])
+        idx += 1
+    return values
+
+
+def has_cli_flag(args: Sequence[str], *flags: str) -> bool:
+    """Return True when any of the given CLI flags appear before `--`."""
     prefixes = tuple(f"{flag}=" for flag in flags)
-    return any(arg in flags or arg.startswith(prefixes) for arg in args)
+    return any(
+        arg in flags or arg.startswith(prefixes)
+        for arg in _args_before_separator(args)
+    )
+
+
+def has_active_cli_flag(
+    args: Sequence[str], enable_flag: str, disable_flag: str
+) -> bool:
+    """Return True when enable_flag is active (not overridden by disable_flag) before `--`."""
+    active = False
+    prefix = f"{enable_flag}="
+    for arg in _args_before_separator(args):
+        if arg == enable_flag or arg.startswith(prefix):
+            active = True
+        elif arg == disable_flag:
+            active = False
+    return active
 
 
 def has_js_runtime_override(args: Sequence[str]) -> bool:
     """Return True when yt-dlp args explicitly override JS runtime selection."""
-    return _has_cli_flag(args, "--js-runtimes", "--no-js-runtimes")
+    return has_cli_flag(args, "--js-runtimes", "--no-js-runtimes")
 
 
 def build_yt_dlp_cmd(
@@ -94,7 +138,7 @@ def build_yt_dlp_cmd(
         runtime = js_runtime if js_runtime is not None else resolve_js_runtime()
         if runtime:
             cmd += ["--js-runtimes", runtime]
-    if not _has_cli_flag(extra_args, "--remote-components", "--no-remote-components"):
+    if not has_cli_flag(extra_args, "--remote-components", "--no-remote-components"):
         cmd += ["--remote-components", "ejs:github"]
     cmd.extend(extra_args)
     if cookies_from_browser:
