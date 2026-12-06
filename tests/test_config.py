@@ -334,10 +334,9 @@ class ConfigPersistenceAndFormattingTests(_TempConfigTestCase):
 
     def test_config_example_toml_matches_generated_defaults(self) -> None:
         example_path = Path(__file__).resolve().parent.parent / "config.example.toml"
-        if example_path.is_file():
-            self.assertEqual(
-                format_config_toml({}), example_path.read_text(encoding="utf-8")
-            )
+        self.assertEqual(
+            format_config_toml({}), example_path.read_text(encoding="utf-8")
+        )
 
 
 if __name__ == "__main__":
