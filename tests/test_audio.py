@@ -183,6 +183,18 @@ class AudioProbingTests(unittest.TestCase):
             with self.subTest(layout=layout), _patch_probe(None, _completed(1, stderr=stderr)):
                 self.assertEqual(audio.probe_audio_channels("/tmp/a"), expected_ch)
 
+    def test_probe_subprocess_calls_use_utf8_replace_decoding(self) -> None:
+        with _patch_probe("/usr/bin/ffprobe", _completed(0, stdout='{"streams":[{"bit_rate":"128000"}]}')) as mock_ffprobe:
+            self.assertEqual(audio.probe_audio_bitrate("/tmp/a"), 128.0)
+            self.assertEqual(mock_ffprobe.call_args.kwargs["encoding"], "utf-8")
+            self.assertEqual(mock_ffprobe.call_args.kwargs["errors"], "replace")
+
+        ffmpeg_stderr = "  Stream #0:0: Audio: aac (LC), 44100 Hz, stereo, fltp, 128 kb/s\n"
+        with _patch_probe(None, _completed(1, stderr=ffmpeg_stderr)) as mock_ffmpeg:
+            self.assertEqual(audio.probe_audio_bitrate("/tmp/a"), 128.0)
+            self.assertEqual(mock_ffmpeg.call_args.kwargs["encoding"], "utf-8")
+            self.assertEqual(mock_ffmpeg.call_args.kwargs["errors"], "replace")
+
 
 if __name__ == "__main__":
     unittest.main()

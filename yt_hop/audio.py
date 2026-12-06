@@ -85,7 +85,8 @@ def _run_ffprobe_json(
         res = subprocess.run(
             [ffprobe_bin, "-v", "error", *extra_args, "-of", "json", safe_path],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if res.returncode == 0 and res.stdout:
@@ -102,7 +103,8 @@ def _run_ffmpeg_stderr(safe_path: str) -> str:
         res = subprocess.run(
             ["ffmpeg", "-hide_banner", "-i", safe_path],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         return res.stderr or ""
