@@ -283,6 +283,8 @@ class DownloaderHelperTests(unittest.TestCase):
                     )
                 self.assertTrue(ok)
                 cmd = mock_run.call_args.args[0]
+                self.assertIn("-fLg", cmd)
+                self.assertEqual(cmd[-2:], ["--", _STREAM_URL])
                 self.assertEqual(_flag_val(cmd, "--connect-timeout"), "7")
                 self.assertEqual(_flag_val(cmd, "-r"), "0-1023")
                 if proxy is None:

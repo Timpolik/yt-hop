@@ -269,13 +269,14 @@ def download_chunked(
             end = start + chunk_size - 1
             res = subprocess.run(
                 [
-                    "curl", "-4", "-fL",
+                    "curl", "-4", "-fLg",
                     "--connect-timeout", str(connect_timeout),
                     *proxy_args,
                     "-r", f"{start}-{end}",
                     *header_args,
                     "-D", hdr_path,
                     "-o", chunk_path,
+                    "--",
                     url,
                 ],
                 check=False,
