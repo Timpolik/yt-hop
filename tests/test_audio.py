@@ -70,11 +70,13 @@ class AudioCodecAndEncodingTests(unittest.TestCase):
         copy_cmd = audio.build_ffmpeg_cmd(
             "/tmp/in", "/tmp/out.m4a", copy_stream=True, title="Song", artist="Artist", album="Album"
         )
+        self.assertIn("-nostdin", copy_cmd)
         self.assertEqual(_flag_val(copy_cmd, "-c:a"), "copy")
         for token in ("+faststart", "title=Song", "artist=Artist", "album=Album"):
             self.assertIn(token, copy_cmd)
 
         transcode_cmd = audio.build_ffmpeg_cmd("/tmp/in", "/tmp/out.m4a", copy_stream=False)
+        self.assertIn("-nostdin", transcode_cmd)
         self.assertEqual(_flag_val(transcode_cmd, "-c:a"), "aac")
         self.assertIn("128k", transcode_cmd)
         self.assertIn("+faststart", transcode_cmd)
@@ -190,6 +192,7 @@ class AudioProbingTests(unittest.TestCase):
         ffmpeg_stderr = "  Stream #0:0: Audio: aac (LC), 44100 Hz, stereo, fltp, 128 kb/s\n"
         with _patch_probe(None, _completed(1, stderr=ffmpeg_stderr)) as mock_ffmpeg:
             self.assertEqual(audio.probe_audio_bitrate("/tmp/a"), 128.0)
+            self.assertIn("-nostdin", mock_ffmpeg.call_args.args[0])
             self.assertEqual(mock_ffmpeg.call_args.kwargs["encoding"], "utf-8")
             self.assertEqual(mock_ffmpeg.call_args.kwargs["errors"], "replace")
 

@@ -101,7 +101,7 @@ def _run_ffprobe_json(
 def _run_ffmpeg_stderr(safe_path: str) -> str:
     try:
         res = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-i", safe_path],
+            ["ffmpeg", "-nostdin", "-hide_banner", "-i", safe_path],
             capture_output=True,
             encoding="utf-8",
             errors="replace",
@@ -270,7 +270,7 @@ def build_ffmpeg_cmd(
     bitrate: str | None = None,
 ) -> list[str]:
     cmd = [
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
+        "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "warning",
         "-i", _safe_ffmpeg_path(src), "-vn",
     ]
     if copy_stream:
