@@ -289,7 +289,11 @@ def download_chunked(
                 break
 
             cr_start, cr_end, total = content_range
-            if cr_start != start:
+            if (
+                cr_start != start
+                or cr_end < cr_start
+                or chunk_len != cr_end - cr_start + 1
+            ):
                 break
             if total is not None:
                 if cr_end + 1 >= total:

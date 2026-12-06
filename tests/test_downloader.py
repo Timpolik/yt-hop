@@ -289,6 +289,69 @@ class DownloaderHelperTests(unittest.TestCase):
                 else:
                     self.assertEqual(_flag_val(cmd, "--proxy"), proxy)
 
+    def test_download_chunked_validates_content_range_span(self) -> None:
+        cases = (
+            (
+                "valid_two_chunks",
+                [
+                    (b"abcd", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/6\r\n"),
+                    (b"ef", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/6\r\n"),
+                ],
+                True,
+                b"abcdef",
+            ),
+            (
+                "truncated_chunk_fails",
+                [
+                    (b"ab", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/4\r\n"),
+                ],
+                False,
+                None,
+            ),
+            (
+                "oversized_chunk_fails",
+                [
+                    (b"ab", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/4\r\n"),
+                ],
+                False,
+                None,
+            ),
+            (
+                "cr_end_before_cr_start_fails",
+                [
+                    (b"abcd", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/8\r\n"),
+                    (b"ef", "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-2/8\r\n"),
+                ],
+                False,
+                None,
+            ),
+        )
+        for name, responses, expected_ok, expected_body in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmpdir:
+                dest = os.path.join(tmpdir, "out")
+                chunk_path = os.path.join(tmpdir, "chunk")
+                hdr_path = os.path.join(tmpdir, "headers")
+                it = iter(responses)
+
+                def fake_curl(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[bytes]:
+                    body, hdrs = next(it)
+                    with open(chunk_path, "wb") as f:
+                        f.write(body)
+                    with open(hdr_path, "w", encoding="latin-1") as f:
+                        f.write(hdrs)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                with patch("yt_hop.downloader.subprocess.run", side_effect=fake_curl):
+                    ok = downloader.download_chunked(
+                        _STREAM_URL, dest, {}, tmpdir, chunk_size=4
+                    )
+                self.assertEqual(ok, expected_ok)
+                if expected_body is None:
+                    self.assertFalse(os.path.exists(dest))
+                else:
+                    with open(dest, "rb") as f:
+                        self.assertEqual(f.read(), expected_body)
+
 
 class DownloadTrackTests(unittest.TestCase):
     def test_unavailable_track_preserves_sticky_metadata_and_marks_failed(self) -> None:
