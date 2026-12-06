@@ -6,9 +6,9 @@ from typing import Any
 from yt_hop.config import (
     CONFIG_KEY_NAMES,
     CONFIG_SPECS,
+    CONFIG_SPECS_BY_NAME,
     ConfigError,
     LoadedConfig,
-    get_key_spec,
     load_config,
     parse_config_cli_value,
     save_config_value,
@@ -18,7 +18,7 @@ from yt_hop.config import (
 
 def format_config_value(key: str, value: Any) -> str:
     """Format a setting's value for `yt-hop config get`."""
-    return get_key_spec(key).format_cli(value)
+    return CONFIG_SPECS_BY_NAME[key].format_cli(value)
 
 
 def format_config_keys_help() -> str:
@@ -243,7 +243,7 @@ def run_config_command(config_argv: Sequence[str]) -> int:
     if args is None:
         return rc
 
-    config_path = getattr(args, "config_path", None)
+    config_path = args.config_path
     action = args.config_action
 
     try:
@@ -256,7 +256,7 @@ def run_config_command(config_argv: Sequence[str]) -> int:
             return 0
         if action == "set":
             after_sep = _set_value_after_separator(config_argv, len(args.value))
-            spec = get_key_spec(args.key)
+            spec = CONFIG_SPECS_BY_NAME[args.key]
             try:
                 if after_sep:
                     value_tokens = list(args.value)
@@ -269,9 +269,7 @@ def run_config_command(config_argv: Sequence[str]) -> int:
                             build_config_parser(), ["set", "--help"]
                         )
                         return help_rc
-                parsed_val = parse_config_cli_value(
-                    args.key, value_tokens, strip_separator=False
-                )
+                parsed_val = parse_config_cli_value(args.key, value_tokens)
             except ConfigError as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 return 2
@@ -280,20 +278,18 @@ def run_config_command(config_argv: Sequence[str]) -> int:
             )
             print(f"Set {args.key} = {spec.format_list(saved_val)} in {path}")
             return 0
-        if action == "unset":
-            spec = get_key_spec(args.key)
-            path, removed = unset_config_value(args.key, config_path=config_path)
-            default_display = spec.format_list(spec.default)
-            if removed:
-                print(
-                    f"Unset {args.key} in {path} (reverted to default: {default_display})"
-                )
-            else:
-                print(
-                    f"{args.key} is already using its default value ({default_display})."
-                )
-            return 0
+        spec = CONFIG_SPECS_BY_NAME[args.key]
+        path, removed = unset_config_value(args.key, config_path=config_path)
+        default_display = spec.format_list(spec.default)
+        if removed:
+            print(
+                f"Unset {args.key} in {path} (reverted to default: {default_display})"
+            )
+        else:
+            print(
+                f"{args.key} is already using its default value ({default_display})."
+            )
+        return 0
     except ConfigError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
-    return 1

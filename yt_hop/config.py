@@ -85,11 +85,10 @@ def normalize_audio_bitrate(value: Any) -> str:
 
 
 def parse_bitrate_kbps(bitrate: str) -> float | None:
-    """Return target bitrate in kbps, or None for 'auto'."""
-    normalized = normalize_audio_bitrate(bitrate)
-    if normalized == "auto":
+    """Return target bitrate in kbps, or None for 'auto' (expects canonical bitrate)."""
+    if bitrate == "auto":
         return None
-    return float(int(normalized[:-1]) * (1 if normalized.endswith("k") else 1000))
+    return float(int(bitrate[:-1]) * (1 if bitrate.endswith("k") else 1000))
 
 
 def _validate_cookies_from_browser(value: Any) -> str:
@@ -287,16 +286,6 @@ CONFIG_SPECS_BY_NAME: Mapping[str, ConfigKeySpec] = MappingProxyType(
 CONFIG_KEY_NAMES: tuple[str, ...] = tuple(spec.name for spec in CONFIG_SPECS)
 
 
-def get_key_spec(key: str) -> ConfigKeySpec:
-    spec = CONFIG_SPECS_BY_NAME.get(key)
-    if spec is None:
-        valid = ", ".join(CONFIG_KEY_NAMES)
-        raise ConfigError(
-            f"Unknown configuration key: {key!r}. Valid keys: {valid}"
-        )
-    return spec
-
-
 @dataclass(frozen=True)
 class Config:
     output_dir: str = DEFAULT_OUTPUT_DIR
@@ -316,7 +305,6 @@ class Config:
         return self.chunk_size_mib << 20
 
     def get_value(self, key: str) -> Any:
-        get_key_spec(key)
         return getattr(self, key)
 
 
@@ -329,7 +317,6 @@ class LoadedConfig:
     cli_overrides: Mapping[str, Any]
 
     def source_for(self, key: str) -> str:
-        get_key_spec(key)
         if key in self.cli_overrides:
             return "cli"
         if key in self.file_overrides:
@@ -396,10 +383,9 @@ def validate_overrides(overrides: Mapping[str, Any] | None) -> dict[str, Any]:
     if not overrides:
         return validated
     for key, value in overrides.items():
-        spec = get_key_spec(key)
         if value is None:
             continue
-        validated[key] = spec.validate(value)
+        validated[key] = CONFIG_SPECS_BY_NAME[key].validate(value)
     return validated
 
 
@@ -427,7 +413,7 @@ def load_config(
     *,
     overrides: Mapping[str, Any] | None = None,
 ) -> LoadedConfig:
-    """Load config from TOML file (if present) and apply optional runtime overrides."""
+    """Load config from TOML file (if present) and merge pre-validated overrides."""
     explicit = config_path is not None
     path = get_config_path(config_path)
 
@@ -436,7 +422,7 @@ def load_config(
         raise ConfigError(f"Config file not found: {path}")
     file_overrides = _read_config_file(path) if exists else {}
 
-    cli_overrides = validate_overrides(overrides)
+    cli_overrides = dict(overrides) if overrides else {}
     merged: dict[str, Any] = {spec.name: spec.default for spec in CONFIG_SPECS}
     merged.update(file_overrides)
     merged.update(cli_overrides)
@@ -457,14 +443,10 @@ def _format_toml_string(value: str) -> str:
 def _format_toml_value(value: Any) -> str:
     if isinstance(value, str):
         return _format_toml_string(value)
-    if isinstance(value, bool):
-        return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
-    if isinstance(value, (list, tuple)):
-        items = ", ".join(_format_toml_string(item) for item in value)
-        return f"[{items}]"
-    raise TypeError(f"Unsupported TOML value type: {type(value).__name__}")
+    items = ", ".join(_format_toml_string(item) for item in value)
+    return f"[{items}]"
 
 
 def format_config_toml(overrides: Mapping[str, Any] | None = None) -> str:
@@ -512,18 +494,9 @@ def _write_atomic_text(path: Path, content: str) -> None:
         raise
 
 
-def parse_config_cli_value(
-    key: str,
-    raw_values: Sequence[str],
-    *,
-    strip_separator: bool = True,
-) -> Any:
+def parse_config_cli_value(key: str, raw_values: Sequence[str]) -> Any:
     """Parse and validate CLI value token(s) for a configuration key."""
-    spec = get_key_spec(key)
-    tokens = list(raw_values)
-    if strip_separator and tokens[:1] == ["--"]:
-        tokens = tokens[1:]
-    return spec.parse_cli_tokens(tokens)
+    return CONFIG_SPECS_BY_NAME[key].parse_cli_tokens(raw_values)
 
 
 def save_config_value(
@@ -533,26 +506,11 @@ def save_config_value(
     config_path: str | os.PathLike[str] | None = None,
 ) -> tuple[Path, Any]:
     """Persist an already-validated configuration value to config.toml."""
-    get_key_spec(key)
     path = get_config_path(config_path)
     existing = _read_config_file(path) if _probe_config_file(path) else {}
     existing[key] = parsed_value
     _write_atomic_text(path, format_config_toml(existing))
     return path, parsed_value
-
-
-def set_config_value(
-    key: str,
-    raw_values: Sequence[str],
-    *,
-    config_path: str | os.PathLike[str] | None = None,
-    strip_separator: bool = True,
-) -> tuple[Path, Any]:
-    """Validate and persist a configuration key to config.toml."""
-    parsed_value = parse_config_cli_value(
-        key, raw_values, strip_separator=strip_separator
-    )
-    return save_config_value(key, parsed_value, config_path=config_path)
 
 
 def unset_config_value(
@@ -561,7 +519,6 @@ def unset_config_value(
     config_path: str | os.PathLike[str] | None = None,
 ) -> tuple[Path, bool]:
     """Remove a persisted key override so it reverts to its built-in default."""
-    get_key_spec(key)
     loaded = load_config(config_path)
     if key not in loaded.file_overrides:
         return loaded.path, False

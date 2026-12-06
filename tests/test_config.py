@@ -19,15 +19,26 @@ from yt_hop.config import (
     format_config_toml,
     get_config_path,
     load_config,
+    normalize_audio_bitrate,
     parse_bitrate_kbps,
-    set_config_value,
+    parse_config_cli_value,
+    save_config_value,
     unset_config_value,
+    validate_overrides,
 )
 from yt_hop.config_cli import (
     format_config_keys_help,
     format_config_list,
     format_config_value,
 )
+
+
+def _set_cfg(
+    key: str, raw_values: list[str], *, config_path: Path | None = None
+) -> tuple[Path, object]:
+    return save_config_value(
+        key, parse_config_cli_value(key, raw_values), config_path=config_path
+    )
 
 
 class _TempConfigTestCase(unittest.TestCase):
@@ -100,7 +111,9 @@ class ConfigLoadAndPrecedenceTests(_TempConfigTestCase):
         )
         loaded = load_config(
             cfg_file,
-            overrides={"output_dir": "~/OneTime", "output_format": None, "audio_bitrate": "192k"},
+            overrides=validate_overrides(
+                {"output_dir": "~/OneTime", "output_format": None, "audio_bitrate": "192k"}
+            ),
         )
 
         self.assertTrue(loaded.exists)
@@ -162,11 +175,13 @@ class ConfigValidationTests(_TempConfigTestCase):
             with self.subTest(snippet=snippet), self.assertRaises(ConfigError):
                 load_config(self.write_cfg(snippet))
 
-    def test_parse_bitrate_kbps(self) -> None:
-        for raw, expected in (("auto", None), ("AUTO", None), ("128k", 128.0), ("256K", 256.0), ("1M", 1000.0)):
-            self.assertEqual(parse_bitrate_kbps(raw), expected)
+    def test_normalize_and_parse_bitrate_kbps(self) -> None:
+        for raw, canonical in (("auto", "auto"), ("AUTO", "auto"), ("128K", "128k"), ("1m", "1M")):
+            self.assertEqual(normalize_audio_bitrate(raw), canonical)
         with self.assertRaises(ConfigError):
-            parse_bitrate_kbps("128")
+            normalize_audio_bitrate("128")
+        for canonical, expected in (("auto", None), ("128k", 128.0), ("256k", 256.0), ("1M", 1000.0)):
+            self.assertEqual(parse_bitrate_kbps(canonical), expected)
 
 
 class ConfigPersistenceAndFormattingTests(_TempConfigTestCase):
@@ -201,13 +216,13 @@ class ConfigPersistenceAndFormattingTests(_TempConfigTestCase):
 
     def test_set_and_unset_round_trip_and_preserve_utf8_and_flag_args(self) -> None:
         with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.tmpdir)}, clear=True):
-            path, val = set_config_value("output_dir", ["~/Μουσική/Yt-Hop"])
+            path, val = _set_cfg("output_dir", ["~/Μουσική/Yt-Hop"])
             self.assertEqual(val, "~/Μουσική/Yt-Hop")
             self.assertTrue(path.exists())
-            self.assertEqual(set_config_value("output_format", ["OPUS"])[1], "opus")
-            self.assertEqual(set_config_value("audio_bitrate", ["192K"])[1], "192k")
+            self.assertEqual(_set_cfg("output_format", ["OPUS"])[1], "opus")
+            self.assertEqual(_set_cfg("audio_bitrate", ["192K"])[1], "192k")
             self.assertEqual(
-                set_config_value("yt_dlp_args", ['--proxy "socks5://127.0.0.1:1080"'])[1],
+                _set_cfg("yt_dlp_args", ['--proxy "socks5://127.0.0.1:1080"'])[1],
                 ("--proxy", "socks5://127.0.0.1:1080"),
             )
 
@@ -227,30 +242,30 @@ class ConfigPersistenceAndFormattingTests(_TempConfigTestCase):
 
     def test_set_yt_dlp_args_accepts_multiple_tokens_and_empty_string(self) -> None:
         cfg = self.tmpdir / "config.toml"
-        _, val = set_config_value(
-            "yt_dlp_args", ["--", "--cookies", "/tmp/my cookies.txt"], config_path=cfg
+        _, val = _set_cfg(
+            "yt_dlp_args", ["--cookies", "/tmp/my cookies.txt"], config_path=cfg
         )
         self.assertEqual(val, ("--cookies", "/tmp/my cookies.txt"))
 
-        _, empty_val = set_config_value("yt_dlp_args", [""], config_path=cfg)
+        _, empty_val = _set_cfg("yt_dlp_args", [""], config_path=cfg)
         self.assertEqual(empty_val, ())
         self.assertEqual(format_config_value("yt_dlp_args", empty_val), "")
 
         with self.assertRaises(ConfigError) as sep_ctx:
-            set_config_value("yt_dlp_args", ["-- --proxy http://127.0.0.1:8080"], config_path=cfg)
+            _set_cfg("yt_dlp_args", ["-- --proxy http://127.0.0.1:8080"], config_path=cfg)
         self.assertIn("'--'", str(sep_ctx.exception))
 
     def test_set_rejects_broken_existing_file_without_clobbering(self) -> None:
         original = "broken = [\n"
         cfg = self.write_cfg(original)
         with self.assertRaises(ConfigError):
-            set_config_value("connect_timeout", ["5"], config_path=cfg)
+            _set_cfg("connect_timeout", ["5"], config_path=cfg)
         self.assertEqual(cfg.read_text(encoding="utf-8"), original)
 
     def test_toml_serialization_escapes_del_control_char(self) -> None:
         cfg = self.tmpdir / "config.toml"
-        set_config_value("output_dir", ["~/Music/A\x7fB"], config_path=cfg)
-        set_config_value("yt_dlp_args", ["--", "--note", "x\x7fy"], config_path=cfg)
+        _set_cfg("output_dir", ["~/Music/A\x7fB"], config_path=cfg)
+        _set_cfg("yt_dlp_args", ["--note", "x\x7fy"], config_path=cfg)
         loaded = load_config(cfg)
         self.assertEqual(loaded.config.output_dir, "~/Music/A\x7fB")
         self.assertEqual(loaded.config.yt_dlp_args, ("--note", "x\x7fy"))
@@ -260,17 +275,17 @@ class ConfigPersistenceAndFormattingTests(_TempConfigTestCase):
         for key, raw_vals in (
             ("output_dir", ["/tmp/bad\udcffdir"]),
             ("cookies_from_browser", ["firefox\udcff"]),
-            ("yt_dlp_args", ["--", "--note", "bad\udcff"]),
+            ("yt_dlp_args", ["--note", "bad\udcff"]),
         ):
             with self.subTest(key=key), self.assertRaises(ConfigError):
-                set_config_value(key, raw_vals, config_path=cfg)
+                _set_cfg(key, raw_vals, config_path=cfg)
         self.assertEqual(list(self.tmpdir.iterdir()), [])
 
         with (
             patch("yt_hop.config.os.replace", side_effect=KeyboardInterrupt),
             self.assertRaises(KeyboardInterrupt),
         ):
-            set_config_value("connect_timeout", ["5"], config_path=cfg)
+            _set_cfg("connect_timeout", ["5"], config_path=cfg)
         self.assertEqual(list(self.tmpdir.iterdir()), [])
 
     def test_symlink_is_preserved_on_write_and_broken_symlink_raises(self) -> None:
@@ -283,7 +298,7 @@ class ConfigPersistenceAndFormattingTests(_TempConfigTestCase):
         link_cfg = xdg_dir / "config.toml"
         link_cfg.symlink_to(real_cfg)
 
-        set_config_value("connect_timeout", ["7"], config_path=link_cfg)
+        _set_cfg("connect_timeout", ["7"], config_path=link_cfg)
         self.assertTrue(link_cfg.is_symlink())
         self.assertEqual(link_cfg.resolve(), real_cfg.resolve())
         self.assertEqual(load_config(link_cfg).config.connect_timeout, 7)
@@ -294,7 +309,7 @@ class ConfigPersistenceAndFormattingTests(_TempConfigTestCase):
 
         broken_link = self.tmpdir / "broken.toml"
         broken_link.symlink_to(self.tmpdir / "does-not-exist.toml")
-        for fn in (lambda: load_config(broken_link), lambda: set_config_value("connect_timeout", ["4"], config_path=broken_link)):
+        for fn in (lambda: load_config(broken_link), lambda: _set_cfg("connect_timeout", ["4"], config_path=broken_link)):
             with self.assertRaises(ConfigError) as ctx:
                 fn()
             self.assertIn("broken symlink", str(ctx.exception))
