@@ -128,6 +128,15 @@ def build_config_parser() -> argparse.ArgumentParser:
     keys_help = format_config_keys_help()
     key_list = ", ".join(CONFIG_KEY_NAMES)
 
+    def add_config_arg(target: argparse.ArgumentParser, *, default: object) -> None:
+        target.add_argument(
+            "--config",
+            dest="config_path",
+            metavar="PATH",
+            default=default,
+            help="Operate on an alternate TOML config file instead of the default XDG path",
+        )
+
     parser = argparse.ArgumentParser(
         prog="yt-hop config",
         description=(
@@ -137,13 +146,7 @@ def build_config_parser() -> argparse.ArgumentParser:
         epilog=keys_help,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument(
-        "--config",
-        dest="config_path",
-        metavar="PATH",
-        default=None,
-        help="Operate on an alternate TOML config file instead of the default XDG path",
-    )
+    add_config_arg(parser, default=None)
 
     subparsers = parser.add_subparsers(
         dest="config_action",
@@ -151,64 +154,49 @@ def build_config_parser() -> argparse.ArgumentParser:
         required=True,
     )
 
-    list_parser = subparsers.add_parser(
+    def add_subparser(
+        name: str,
+        help_text: str,
+        description: str,
+        *,
+        key_verb: str | None = None,
+    ) -> argparse.ArgumentParser:
+        sub = subparsers.add_parser(
+            name,
+            help=help_text,
+            description=description,
+            epilog=keys_help,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        add_config_arg(sub, default=argparse.SUPPRESS)
+        if key_verb:
+            sub.add_argument(
+                "key",
+                choices=CONFIG_KEY_NAMES,
+                metavar="KEY",
+                help=f"Configuration key to {key_verb} ({key_list})",
+            )
+        return sub
+
+    add_subparser(
         "list",
-        help="Show all configuration keys with active values, sources, and descriptions",
-        description="Display all supported configuration keys with their active values and sources.",
-        epilog=keys_help,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        "Show all configuration keys with active values, sources, and descriptions",
+        "Display all supported configuration keys with their active values and sources.",
     )
-    list_parser.add_argument(
-        "--config",
-        dest="config_path",
-        metavar="PATH",
-        default=argparse.SUPPRESS,
-        help="Operate on an alternate TOML config file instead of the default XDG path",
-    )
-
-    get_parser = subparsers.add_parser(
+    add_subparser(
         "get",
-        help="Print the active value for a configuration key",
-        description="Print the active value for a single configuration key.",
-        epilog=keys_help,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        "Print the active value for a configuration key",
+        "Print the active value for a single configuration key.",
+        key_verb="read",
     )
-    get_parser.add_argument(
-        "--config",
-        dest="config_path",
-        metavar="PATH",
-        default=argparse.SUPPRESS,
-        help="Operate on an alternate TOML config file instead of the default XDG path",
-    )
-    get_parser.add_argument(
-        "key",
-        choices=CONFIG_KEY_NAMES,
-        metavar="KEY",
-        help=f"Configuration key to read ({key_list})",
-    )
-
-    set_parser = subparsers.add_parser(
+    set_parser = add_subparser(
         "set",
-        help="Validate and persist a setting to config.toml",
-        description=(
+        "Validate and persist a setting to config.toml",
+        (
             "Validate and persist a setting to config.toml, creating parent "
             "directories and the file if needed."
         ),
-        epilog=keys_help,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    set_parser.add_argument(
-        "--config",
-        dest="config_path",
-        metavar="PATH",
-        default=argparse.SUPPRESS,
-        help="Operate on an alternate TOML config file instead of the default XDG path",
-    )
-    set_parser.add_argument(
-        "key",
-        choices=CONFIG_KEY_NAMES,
-        metavar="KEY",
-        help=f"Configuration key to set ({key_list})",
+        key_verb="set",
     )
     set_parser.add_argument(
         "value",
@@ -219,28 +207,12 @@ def build_config_parser() -> argparse.ArgumentParser:
             'multiple arguments; pass "" for an empty list)'
         ),
     )
-
-    unset_parser = subparsers.add_parser(
+    add_subparser(
         "unset",
-        help="Remove a persisted override so the key reverts to its default",
-        description="Remove a persisted override from config.toml so the key reverts to its default.",
-        epilog=keys_help,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        "Remove a persisted override so the key reverts to its default",
+        "Remove a persisted override from config.toml so the key reverts to its default.",
+        key_verb="unset",
     )
-    unset_parser.add_argument(
-        "--config",
-        dest="config_path",
-        metavar="PATH",
-        default=argparse.SUPPRESS,
-        help="Operate on an alternate TOML config file instead of the default XDG path",
-    )
-    unset_parser.add_argument(
-        "key",
-        choices=CONFIG_KEY_NAMES,
-        metavar="KEY",
-        help=f"Configuration key to unset ({key_list})",
-    )
-
     return parser
 
 
@@ -292,37 +264,24 @@ def _set_value_after_separator(
     return False
 
 
-def _has_set_help_flag(raw_values: Sequence[str]) -> bool:
-    """Return True when -h/--help appears in `config set` values before `--`."""
-    tokens = list(raw_values)
-    idx = 0
-    while idx < len(tokens):
-        tok = tokens[idx]
-        if tok == "--":
-            return False
-        if tok == "--config":
-            if idx + 1 < len(tokens) and not tokens[idx + 1].startswith("-"):
-                idx += 2
-            else:
-                idx += 1
-            continue
-        if tok.startswith("--config="):
-            idx += 1
-            continue
-        if tok in ("-h", "--help"):
-            return True
-        idx += 1
-    return False
+def _parse_args(
+    parser: argparse.ArgumentParser, argv: Sequence[str]
+) -> tuple[argparse.Namespace | None, int]:
+    try:
+        return parser.parse_args(argv), 0
+    except SystemExit as exc:
+        return None, exc.code if isinstance(exc.code, int) else 0
 
 
-def _extract_set_config_flag(
+def _parse_set_value_tokens(
     raw_values: Sequence[str],
     current_config_path: str | None,
-) -> tuple[list[str], str | None]:
-    """Extract --config PATH / --config=PATH from `config set` values before `--`."""
+) -> tuple[bool, list[str], str | None]:
+    """Scan `config set` values before `--` for -h/--help and --config flags."""
     tokens = list(raw_values)
     kept: list[str] = []
     config_path = current_config_path
+    config_error = False
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
@@ -331,54 +290,54 @@ def _extract_set_config_flag(
             break
         if tok == "--config":
             if idx + 1 >= len(tokens) or tokens[idx + 1].startswith("-"):
-                raise ConfigError("argument --config: expected one argument")
-            config_path = tokens[idx + 1]
-            idx += 2
+                config_error = True
+                idx += 1
+            else:
+                config_path = tokens[idx + 1]
+                idx += 2
             continue
         if tok.startswith("--config="):
             config_path = tok.split("=", 1)[1]
             idx += 1
             continue
+        if tok in ("-h", "--help"):
+            return True, [], config_path
         kept.append(tok)
         idx += 1
-    return kept, config_path
+    if config_error:
+        raise ConfigError("argument --config: expected one argument")
+    return False, kept, config_path
 
 
 def _run_config_command(config_argv: Sequence[str]) -> int:
-    try:
-        args = build_config_parser().parse_args(config_argv)
-    except SystemExit as exc:
-        return exc.code if isinstance(exc.code, int) else 0
+    args, rc = _parse_args(build_config_parser(), config_argv)
+    if args is None:
+        return rc
 
     config_path = getattr(args, "config_path", None)
     action = args.config_action
 
     try:
         if action == "list":
-            loaded = load_config(config_path)
-            print(format_config_list(loaded))
+            print(format_config_list(load_config(config_path)))
             return 0
         if action == "get":
-            loaded = load_config(config_path)
-            val = loaded.config.get_value(args.key)
+            val = load_config(config_path).config.get_value(args.key)
             print(format_config_value(args.key, val))
             return 0
         if action == "set":
             after_sep = _set_value_after_separator(config_argv, len(args.value))
-            if not after_sep and _has_set_help_flag(args.value):
-                try:
-                    build_config_parser().parse_args(["set", "--help"])
-                except SystemExit as exc:
-                    return exc.code if isinstance(exc.code, int) else 0
-                return 0
             spec = get_key_spec(args.key)
             try:
                 if after_sep:
                     value_tokens = list(args.value)
                 else:
-                    value_tokens, config_path = _extract_set_config_flag(
+                    show_help, value_tokens, config_path = _parse_set_value_tokens(
                         args.value, config_path
                     )
+                    if show_help:
+                        _, help_rc = _parse_args(build_config_parser(), ["set", "--help"])
+                        return help_rc
                 parse_config_cli_value(
                     args.key, value_tokens, strip_separator=False
                 )
@@ -414,36 +373,24 @@ def _run_config_command(config_argv: Sequence[str]) -> int:
 
 def _validate_output_dir_path(path: Path) -> None:
     """Validate that output_dir (or its nearest existing ancestor) is an accessible directory."""
-    try:
-        st = os.stat(path)
-    except FileNotFoundError:
+    for candidate in (path, *path.parents):
         try:
-            lst = os.lstat(path)
+            st = os.stat(candidate)
         except FileNotFoundError:
-            lst = None
-        if lst is not None and stat.S_ISLNK(lst.st_mode):
-            raise OSError(errno.ENOENT, "Broken symbolic link", os.fspath(path))
-        for parent in path.parents:
             try:
-                pst = os.stat(parent)
+                lst = os.lstat(candidate)
             except FileNotFoundError:
-                try:
-                    plst = os.lstat(parent)
-                except FileNotFoundError:
-                    continue
-                if stat.S_ISLNK(plst.st_mode):
-                    raise OSError(
-                        errno.ENOENT, "Broken symbolic link", os.fspath(parent)
-                    )
                 continue
-            if not stat.S_ISDIR(pst.st_mode):
-                raise NotADirectoryError(
-                    errno.ENOTDIR, "Not a directory", os.fspath(parent)
+            if stat.S_ISLNK(lst.st_mode):
+                raise OSError(
+                    errno.ENOENT, "Broken symbolic link", os.fspath(candidate)
                 )
-            break
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            raise NotADirectoryError(
+                errno.ENOTDIR, "Not a directory", os.fspath(candidate)
+            )
         return
-    if not stat.S_ISDIR(st.st_mode):
-        raise NotADirectoryError(errno.ENOTDIR, "Not a directory", os.fspath(path))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -453,10 +400,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if is_config_cmd:
             return _run_config_command(routed_argv)
 
-        try:
-            args = build_parser().parse_args(routed_argv)
-        except SystemExit as exc:
-            return exc.code if isinstance(exc.code, int) else 0
+        args, rc = _parse_args(build_parser(), routed_argv)
+        if args is None:
+            return rc
 
         raw_overrides = {
             "output_dir": args.output_dir,
@@ -558,9 +504,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             sticky_album = result.album
             if result.succeeded:
                 succeeded += 1
-        if urls and succeeded == 0:
-            return 1
-        return 0
+        return 1 if urls and succeeded == 0 else 0
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.", file=sys.stderr)
         return 130
