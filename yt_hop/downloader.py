@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,10 +26,8 @@ from yt_hop.audio import (
     stream_matches_format,
 )
 from yt_hop.config import (
-    DEFAULT_AUDIO_BITRATE,
     DEFAULT_CHUNK_SIZE_MIB,
     DEFAULT_CONNECT_TIMEOUT,
-    DEFAULT_OUTPUT_DIR,
     DEFAULT_OUTPUT_FORMAT,
     Config,
     parse_bitrate_kbps,
@@ -38,15 +36,18 @@ from yt_hop.deps import build_yt_dlp_cmd, has_active_cli_flag, iter_cli_flag_val
 
 _ = readline  # mark side-effect import as used
 
-BASE_DIR = os.path.expanduser(DEFAULT_OUTPUT_DIR)
-CHUNK_SIZE = DEFAULT_CHUNK_SIZE_MIB << 20  # 10 MiB, matching yt-dlp's YouTube DASH chunk size
-CONNECT_TIMEOUT = DEFAULT_CONNECT_TIMEOUT
-
 _FORMAT_SELECTORS: dict[str, str] = {
     "m4a": "ba[ext=m4a][acodec^=mp4a][protocol=https]/ba[protocol=https]",
     "opus": "ba[acodec=opus][protocol=https]/ba[protocol=https]",
     "mp3": "ba[protocol=https]",
 }
+
+
+@dataclass(frozen=True)
+class TrackMetadata:
+    title: str
+    artist: str
+    album: str
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,34 @@ def prompt_field(label: str, default: str) -> str:
     hint = f" [{default}]" if default else ""
     val = input(f"{label}{hint}: ").strip()
     return "" if val == "-" else (val or default)
+
+
+def extract_default_metadata(
+    info: dict[str, Any],
+    sticky_artist: str = "",
+    sticky_album: str = "",
+) -> TrackMetadata:
+    default_title = info.get("track") or info.get("title") or "Unknown"
+    artists = info.get("artists")
+    uploader = re.sub(r" - Topic$", "", info.get("uploader") or "")
+    detected_artist = (
+        ", ".join(artists) if artists else (info.get("artist") or uploader)
+    )
+    detected_album = info.get("album") or info.get("playlist_title") or ""
+    return TrackMetadata(
+        title=default_title,
+        artist=sticky_artist or detected_artist,
+        album=sticky_album or detected_album,
+    )
+
+
+def prompt_track_metadata(defaults: TrackMetadata) -> TrackMetadata:
+    print('\nEnter metadata (Enter keeps [default], "-" clears field):')
+    return TrackMetadata(
+        title=prompt_field("Song title", defaults.title),
+        artist=prompt_field("Artist", defaults.artist),
+        album=prompt_field("Album", defaults.album),
+    )
 
 
 def build_candidates(primary_url: str) -> list[str]:
@@ -206,12 +235,10 @@ def download_chunked(
     headers: dict[str, str],
     tmpdir: str,
     *,
-    chunk_size: int | None = None,
-    connect_timeout: int | None = None,
+    chunk_size: int = DEFAULT_CHUNK_SIZE_MIB << 20,
+    connect_timeout: int = DEFAULT_CONNECT_TIMEOUT,
     proxy: str | None = None,
 ) -> bool:
-    effective_chunk_size = CHUNK_SIZE if chunk_size is None else chunk_size
-    effective_timeout = CONNECT_TIMEOUT if connect_timeout is None else connect_timeout
     proxy_args: list[str] = ["--proxy", proxy] if proxy is not None else []
 
     header_args: list[str] = []
@@ -229,11 +256,11 @@ def download_chunked(
         while True:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(hdr_path)
-            end = start + effective_chunk_size - 1
+            end = start + chunk_size - 1
             res = subprocess.run(
                 [
                     "curl", "-4", "-fL",
-                    "--connect-timeout", str(effective_timeout),
+                    "--connect-timeout", str(connect_timeout),
                     *proxy_args,
                     "-r", f"{start}-{end}",
                     *header_args,
@@ -270,7 +297,7 @@ def download_chunked(
                     return True
                 start = cr_end + 1
             else:
-                if chunk_len < effective_chunk_size:
+                if chunk_len < chunk_size:
                     return True
                 start += chunk_len
 
@@ -286,31 +313,23 @@ def download_track(
     *,
     yt_dlp_cmd: Sequence[str] | None = None,
     config: Config | None = None,
+    metadata_prompter: Callable[[TrackMetadata], TrackMetadata] = prompt_track_metadata,
 ) -> TrackResult:
-    base_dir = os.fspath(config.output_dir_path) if config is not None else BASE_DIR
-    output_format = (
-        config.output_format if config is not None else DEFAULT_OUTPUT_FORMAT
-    )
-    audio_bitrate = (
-        config.audio_bitrate if config is not None else DEFAULT_AUDIO_BITRATE
-    )
-    chunk_size = config.chunk_size_bytes if config is not None else CHUNK_SIZE
-    connect_timeout = (
-        config.connect_timeout if config is not None else CONNECT_TIMEOUT
-    )
+    cfg = config if config is not None else Config()
+    base_dir = os.fspath(cfg.output_dir_path)
     effective_yt_dlp_cmd: Sequence[str] | None = yt_dlp_cmd
-    if effective_yt_dlp_cmd is None and config is not None:
+    if effective_yt_dlp_cmd is None and (cfg.cookies_from_browser or cfg.yt_dlp_args):
         effective_yt_dlp_cmd = build_yt_dlp_cmd(
-            cookies_from_browser=config.cookies_from_browser,
-            extra_args=config.yt_dlp_args,
+            cookies_from_browser=cfg.cookies_from_browser,
+            extra_args=cfg.yt_dlp_args,
         )
-    proxy = _extract_proxy_arg(config.yt_dlp_args) if config is not None else None
+    proxy = _extract_proxy_arg(cfg.yt_dlp_args)
     if proxy is None and effective_yt_dlp_cmd is not None:
         proxy = _extract_proxy_arg(effective_yt_dlp_cmd)
 
     print(f"\nFetching info for: {video_url}")
     info = fetch_track_info(
-        video_url, yt_dlp_cmd=effective_yt_dlp_cmd, output_format=output_format
+        video_url, yt_dlp_cmd=effective_yt_dlp_cmd, output_format=cfg.output_format
     )
     if not info:
         print(f"Skipping unavailable track: {video_url}", file=sys.stderr)
@@ -320,8 +339,8 @@ def download_track(
     acodec = info.get("acodec") or "unknown"
     source_kbps = extract_source_bitrate_kbps(info)
     audio_channels = extract_audio_channels(info)
-    target_kbps = parse_bitrate_kbps(audio_bitrate)
-    matches_format = stream_matches_format(info, output_format)
+    target_kbps = parse_bitrate_kbps(cfg.audio_bitrate)
+    matches_format = stream_matches_format(info, cfg.output_format)
     needs_bitrate_probe = (
         source_kbps is None
         and matches_format
@@ -331,7 +350,7 @@ def download_track(
         source_kbps, target_kbps
     )
     needs_channel_probe = (
-        output_format == "opus"
+        cfg.output_format == "opus"
         and audio_channels is None
         and target_kbps is not None
         and target_kbps > OPUS_MAX_KBPS_PER_CHANNEL
@@ -341,8 +360,8 @@ def download_track(
     if not (needs_bitrate_probe or needs_channel_probe):
         decision = decide_encoding(
             info,
-            output_format,
-            audio_bitrate,
+            cfg.output_format,
+            cfg.audio_bitrate,
             source_kbps=source_kbps,
             audio_channels=audio_channels,
         )
@@ -358,8 +377,8 @@ def download_track(
                 tmp_audio,
                 headers,
                 tmpdir,
-                chunk_size=chunk_size,
-                connect_timeout=connect_timeout,
+                chunk_size=cfg.chunk_size_bytes,
+                connect_timeout=cfg.connect_timeout,
                 proxy=proxy,
             ):
                 break
@@ -376,28 +395,18 @@ def download_track(
                 audio_channels = probe_audio_channels(tmp_audio)
             decision = decide_encoding(
                 info,
-                output_format,
-                audio_bitrate,
+                cfg.output_format,
+                cfg.audio_bitrate,
                 source_kbps=source_kbps,
                 audio_channels=audio_channels,
             )
             print(format_audio_status(acodec, source_kbps, decision))
 
-        default_title = info.get("track") or info.get("title") or "Unknown"
-        artists = info.get("artists")
-        uploader = re.sub(r" - Topic$", "", info.get("uploader") or "")
-        detected_artist = (
-            ", ".join(artists) if artists else (info.get("artist") or uploader)
-        )
-        detected_album = info.get("album") or info.get("playlist_title") or ""
+        defaults = extract_default_metadata(info, sticky_artist, sticky_album)
+        meta = metadata_prompter(defaults)
 
-        print('\nEnter metadata (Enter keeps [default], "-" clears field):')
-        title = prompt_field("Song title", default_title)
-        artist = prompt_field("Artist", sticky_artist or detected_artist)
-        album = prompt_field("Album", sticky_album or detected_album)
-
-        folder_artist = sanitize(artist, "Unknown Artist")
-        file_title = sanitize(title, "Unknown Title")
+        folder_artist = sanitize(meta.artist, "Unknown Artist")
+        file_title = sanitize(meta.title, "Unknown Title")
         target_dir = os.path.join(base_dir, folder_artist)
         try:
             os.makedirs(target_dir, exist_ok=True)
@@ -407,16 +416,16 @@ def download_track(
                 file=sys.stderr,
             )
             return TrackResult(sticky_artist, sticky_album, False)
-        out_file = os.path.join(target_dir, f"{file_title}.{output_format}")
+        out_file = os.path.join(target_dir, f"{file_title}.{cfg.output_format}")
 
         cmd = build_ffmpeg_cmd(
             tmp_audio,
             out_file,
             copy_stream=decision.copy_stream,
-            title=title,
-            artist=artist,
-            album=album,
-            output_format=output_format,
+            title=meta.title,
+            artist=meta.artist,
+            album=meta.album,
+            output_format=cfg.output_format,
             bitrate=decision.target_bitrate or None,
         )
 
@@ -426,4 +435,4 @@ def download_track(
             print(f"ERROR: ffmpeg failed for {video_url}", file=sys.stderr)
             return TrackResult(sticky_artist, sticky_album, False)
         print(f"Saved: {out_file}")
-        return TrackResult(artist, album, True)
+        return TrackResult(meta.artist, meta.album, True)

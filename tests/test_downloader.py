@@ -32,21 +32,22 @@ def _run_download_track(
     config_kwargs: dict[str, Any] | None = None,
     ffmpeg_side_effect: Any = None,
     extra_patches: dict[str, Any] | None = None,
+    metadata_prompter: Any = None,
 ) -> tuple[downloader.TrackResult, str, str, dict[str, Any]]:
     stdout, stderr = io.StringIO(), io.StringIO()
     mocks: dict[str, Any] = {}
     with contextlib.ExitStack() as stack:
         tmpdir = stack.enter_context(tempfile.TemporaryDirectory())
-        cfg = Config(output_dir=tmpdir, **config_kwargs) if config_kwargs is not None else None
-        if cfg is None:
-            stack.enter_context(patch("yt_hop.downloader.BASE_DIR", tmpdir))
+        cfg = Config(output_dir=tmpdir, **(config_kwargs or {}))
         mocks["fetch"] = stack.enter_context(
             patch("yt_hop.downloader.fetch_track_info", return_value=info)
         )
         mocks["download"] = stack.enter_context(
             patch("yt_hop.downloader.download_chunked", return_value=True)
         )
-        stack.enter_context(patch("builtins.input", side_effect=list(inputs)))
+        mocks["input"] = stack.enter_context(
+            patch("builtins.input", side_effect=list(inputs))
+        )
         run_kwargs = {"side_effect": ffmpeg_side_effect} if ffmpeg_side_effect else {}
         mocks["ffmpeg"] = stack.enter_context(
             patch("yt_hop.downloader.subprocess.run", **run_kwargs)
@@ -56,7 +57,10 @@ def _run_download_track(
             mocks[target] = stack.enter_context(patch(target, **kw))
         stack.enter_context(contextlib.redirect_stdout(stdout))
         stack.enter_context(contextlib.redirect_stderr(stderr))
-        result = downloader.download_track(url, sticky[0], sticky[1], config=cfg)
+        dl_kwargs: dict[str, Any] = {"config": cfg}
+        if metadata_prompter is not None:
+            dl_kwargs["metadata_prompter"] = metadata_prompter
+        result = downloader.download_track(url, sticky[0], sticky[1], **dl_kwargs)
     return result, stdout.getvalue(), stderr.getvalue(), mocks
 
 
@@ -70,6 +74,34 @@ class DownloaderHelperTests(unittest.TestCase):
         for typed, expected in (("", "Default"), ("-", ""), ("Custom", "Custom")):
             with self.subTest(typed=typed), patch("builtins.input", return_value=typed):
                 self.assertEqual(downloader.prompt_field("Title", "Default"), expected)
+
+    def test_extract_default_metadata_handles_topic_artists_and_sticky_fields(self) -> None:
+        cases = (
+            (
+                "artists_and_album",
+                {"track": "Track", "title": "Video", "artists": ["A", "B"], "album": "LP"},
+                ("", ""),
+                downloader.TrackMetadata("Track", "A, B", "LP"),
+            ),
+            (
+                "uploader_topic_stripped_and_playlist_album",
+                {"title": "Song", "uploader": "Band - Topic", "playlist_title": "Mix"},
+                ("", ""),
+                downloader.TrackMetadata("Song", "Band", "Mix"),
+            ),
+            (
+                "sticky_overrides_detected",
+                {"title": "Song", "artist": "Detected", "album": "Detected Album"},
+                ("Sticky Artist", "Sticky Album"),
+                downloader.TrackMetadata("Song", "Sticky Artist", "Sticky Album"),
+            ),
+        )
+        for name, info, sticky, expected in cases:
+            with self.subTest(case=name):
+                self.assertEqual(
+                    downloader.extract_default_metadata(info, sticky[0], sticky[1]),
+                    expected,
+                )
 
     def test_build_candidates_derives_fvip_and_same_rr_backups(self) -> None:
         primary = (
@@ -293,6 +325,14 @@ class DownloadTrackTests(unittest.TestCase):
         )
         mocks["ffmpeg"].assert_called_once()
         self.assertEqual(result, downloader.TrackResult("New Artist", "New Album", True))
+
+    def test_custom_metadata_prompter_bypasses_interactive_input(self) -> None:
+        result, _, _, mocks = _run_download_track(
+            _track_info(uploader="Band - Topic", album="LP"),
+            metadata_prompter=lambda defaults: defaults,
+        )
+        mocks["input"].assert_not_called()
+        self.assertEqual(result, downloader.TrackResult("Band", "LP", True))
 
     def test_opus_channel_probing_clamps_mono_and_keeps_surround(self) -> None:
         track_cases = (
