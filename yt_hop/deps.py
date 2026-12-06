@@ -1,9 +1,9 @@
-from collections.abc import Sequence
-from dataclasses import dataclass, field
 import importlib.machinery
 import importlib.util
 import shutil
 import sys
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 DOWNLOAD_TOOLS: tuple[str, ...] = ("yt-dlp", "curl", "ffmpeg", "js-runtime")
 JS_RUNTIMES: tuple[str, ...] = ("deno", "node")
@@ -77,20 +77,43 @@ def resolve_js_runtime() -> str | None:
     return None
 
 
+def _has_cli_flag(args: Sequence[str], *flags: str) -> bool:
+    for arg in args:
+        for flag in flags:
+            if arg == flag or arg.startswith(f"{flag}="):
+                return True
+    return False
+
+
+def has_js_runtime_override(args: Sequence[str]) -> bool:
+    """Return True when yt-dlp args explicitly override JS runtime selection."""
+    return _has_cli_flag(args, "--js-runtimes", "--no-js-runtimes")
+
+
 def build_yt_dlp_cmd(
     yt_dlp_cmd: Sequence[str] | None = None,
     js_runtime: str | None = None,
+    *,
+    cookies_from_browser: str = "",
+    extra_args: Sequence[str] = (),
 ) -> list[str]:
     base = (
         list(yt_dlp_cmd)
         if yt_dlp_cmd is not None
         else (resolve_yt_dlp() or ["yt-dlp"])
     )
-    runtime = js_runtime if js_runtime is not None else resolve_js_runtime()
+    extra = list(extra_args)
     cmd = [*base]
-    if runtime:
-        cmd += ["--js-runtimes", runtime]
-    cmd += ["--remote-components", "ejs:github"]
+    if not has_js_runtime_override(extra):
+        runtime = js_runtime if js_runtime is not None else resolve_js_runtime()
+        if runtime:
+            cmd += ["--js-runtimes", runtime]
+    if not _has_cli_flag(extra, "--remote-components", "--no-remote-components"):
+        cmd += ["--remote-components", "ejs:github"]
+    if extra:
+        cmd += extra
+    if cookies_from_browser:
+        cmd += ["--cookies-from-browser", cookies_from_browser]
     return cmd
 
 

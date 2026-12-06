@@ -12,6 +12,7 @@ from yt_hop.deps import (
     _find_safe_spec,
     build_yt_dlp_cmd,
     check_dependencies,
+    has_js_runtime_override,
     resolve_js_runtime,
     resolve_yt_dlp,
 )
@@ -147,6 +148,71 @@ class BuildYtDlpCmdTests(unittest.TestCase):
                 "--remote-components",
                 "ejs:github",
             ],
+        )
+
+    def test_appends_extra_args_and_cookies_without_breaking_auto_runtime(self) -> None:
+        cmd = build_yt_dlp_cmd(
+            ["/usr/bin/yt-dlp"],
+            "deno",
+            cookies_from_browser="firefox",
+            extra_args=("--proxy", "socks5://127.0.0.1:1080"),
+        )
+        self.assertEqual(
+            cmd,
+            [
+                "/usr/bin/yt-dlp",
+                "--js-runtimes",
+                "deno",
+                "--remote-components",
+                "ejs:github",
+                "--proxy",
+                "socks5://127.0.0.1:1080",
+                "--cookies-from-browser",
+                "firefox",
+            ],
+        )
+
+    def test_respects_user_js_runtime_and_remote_component_overrides(self) -> None:
+        cmd = build_yt_dlp_cmd(
+            ["/usr/bin/yt-dlp"],
+            "deno",
+            extra_args=("--js-runtimes", "node", "--remote-components=ejs:npm"),
+        )
+        self.assertEqual(
+            cmd,
+            [
+                "/usr/bin/yt-dlp",
+                "--js-runtimes",
+                "node",
+                "--remote-components=ejs:npm",
+            ],
+        )
+
+        no_flags_cmd = build_yt_dlp_cmd(
+            ["/usr/bin/yt-dlp"],
+            "deno",
+            extra_args=("--no-js-runtimes", "--no-remote-components"),
+        )
+        self.assertEqual(
+            no_flags_cmd,
+            ["/usr/bin/yt-dlp", "--no-js-runtimes", "--no-remote-components"],
+        )
+
+        self.assertTrue(has_js_runtime_override(("--js-runtimes", "bun")))
+        self.assertTrue(has_js_runtime_override(("--js-runtimes=quickjs",)))
+        self.assertTrue(has_js_runtime_override(("--no-js-runtimes",)))
+        self.assertFalse(has_js_runtime_override(("--proxy", "socks5://127.0.0.1:1080")))
+
+        with patch("yt_hop.deps.resolve_js_runtime") as mock_resolve:
+            custom_cmd = build_yt_dlp_cmd(
+                ["/usr/bin/yt-dlp"],
+                None,
+                extra_args=("--js-runtimes", "bun"),
+            )
+        mock_resolve.assert_not_called()
+        self.assertEqual(
+            custom_cmd,
+            ["/usr/bin/yt-dlp", "--remote-components", "ejs:github", "--js-runtimes", "bun"],
         )
 
 
