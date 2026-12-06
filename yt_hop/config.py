@@ -526,6 +526,21 @@ def parse_config_cli_value(
     return spec.parse_cli_tokens(tokens)
 
 
+def save_config_value(
+    key: str,
+    parsed_value: Any,
+    *,
+    config_path: str | os.PathLike[str] | None = None,
+) -> tuple[Path, Any]:
+    """Persist an already-validated configuration value to config.toml."""
+    get_key_spec(key)
+    path = get_config_path(config_path)
+    existing = _read_config_file(path) if _probe_config_file(path) else {}
+    existing[key] = parsed_value
+    _write_atomic_text(path, format_config_toml(existing))
+    return path, parsed_value
+
+
 def set_config_value(
     key: str,
     raw_values: Sequence[str],
@@ -537,11 +552,7 @@ def set_config_value(
     parsed_value = parse_config_cli_value(
         key, raw_values, strip_separator=strip_separator
     )
-    path = get_config_path(config_path)
-    existing = _read_config_file(path) if _probe_config_file(path) else {}
-    existing[key] = parsed_value
-    _write_atomic_text(path, format_config_toml(existing))
-    return path, parsed_value
+    return save_config_value(key, parsed_value, config_path=config_path)
 
 
 def unset_config_value(
@@ -558,40 +569,3 @@ def unset_config_value(
     del updated[key]
     _write_atomic_text(loaded.path, format_config_toml(updated))
     return loaded.path, True
-
-
-def format_config_value(key: str, value: Any) -> str:
-    """Format a setting's value for `yt-hop config get`."""
-    return get_key_spec(key).format_cli(value)
-
-
-def format_config_keys_help() -> str:
-    """Build a human-readable list of supported config keys for --help text."""
-    width = max(len(spec.name) for spec in CONFIG_SPECS)
-    lines = ["configuration keys:"]
-    for spec in CONFIG_SPECS:
-        default_display = spec.format_list(spec.default)
-        lines.append(
-            f"  {spec.name:<{width}}  {spec.description} (default: {default_display})"
-        )
-    return "\n".join(lines)
-
-
-def format_config_list(loaded: LoadedConfig) -> str:
-    """Format all configuration keys with active values, sources, and descriptions."""
-    status = "exists" if loaded.exists else "not created yet"
-    lines = [f"Config file: {loaded.path} ({status})", ""]
-    key_width = max(len(spec.name) for spec in CONFIG_SPECS)
-    rendered_values = {
-        spec.name: spec.format_list(loaded.config.get_value(spec.name))
-        for spec in CONFIG_SPECS
-    }
-    val_width = max(len(val) for val in rendered_values.values())
-    for spec in CONFIG_SPECS:
-        val_str = rendered_values[spec.name]
-        source = loaded.source_for(spec.name)
-        lines.append(
-            f"{spec.name:<{key_width}}  = {val_str:<{val_width}}  [{source}]"
-        )
-        lines.append(f"  {spec.description}")
-    return "\n".join(lines)

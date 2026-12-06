@@ -16,15 +16,17 @@ from yt_hop.config import (
     DEFAULT_YT_DLP_ARGS,
     Config,
     ConfigError,
-    format_config_keys_help,
-    format_config_list,
     format_config_toml,
-    format_config_value,
     get_config_path,
     load_config,
     parse_bitrate_kbps,
     set_config_value,
     unset_config_value,
+)
+from yt_hop.config_cli import (
+    format_config_keys_help,
+    format_config_list,
+    format_config_value,
 )
 
 
@@ -329,6 +331,13 @@ class ConfigPersistenceAndFormattingTests(_TempConfigTestCase):
             self.assertIn(key, list_text)
         self.assertIn("[default]", list_text)
         self.assertIn("not created yet", list_text)
+
+    def test_config_example_toml_matches_generated_defaults(self) -> None:
+        example_path = Path(__file__).resolve().parent.parent / "config.example.toml"
+        if example_path.is_file():
+            self.assertEqual(
+                format_config_toml({}), example_path.read_text(encoding="utf-8")
+            )
 
 
 if __name__ == "__main__":
