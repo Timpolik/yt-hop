@@ -1,5 +1,5 @@
+import contextlib
 import json
-import math
 import os
 import re
 import readline  # enables arrow keys and normal editing in prompts
@@ -8,41 +8,46 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from yt_hop.audio import (
+    OPUS_MAX_KBPS_PER_CHANNEL,
+    EncodingDecision,
+    build_ffmpeg_cmd,
+    decide_encoding,
+    exceeds_target_bitrate,
+    extract_audio_channels,
+    extract_source_bitrate_kbps,
+    format_audio_status,
+    probe_audio_bitrate,
+    probe_audio_channels,
+    stream_matches_format,
+)
 from yt_hop.config import (
-    DEFAULT_AUDIO_BITRATE,
     DEFAULT_CHUNK_SIZE_MIB,
     DEFAULT_CONNECT_TIMEOUT,
-    DEFAULT_OUTPUT_DIR,
     DEFAULT_OUTPUT_FORMAT,
     Config,
-    normalize_audio_bitrate,
     parse_bitrate_kbps,
 )
-from yt_hop.deps import build_yt_dlp_cmd
+from yt_hop.deps import has_active_cli_flag, iter_cli_flag_values
 
 _ = readline  # mark side-effect import as used
-
-BASE_DIR = os.path.expanduser(DEFAULT_OUTPUT_DIR)
-CHUNK_SIZE = DEFAULT_CHUNK_SIZE_MIB << 20  # 10 MiB, matching yt-dlp's YouTube DASH chunk size
-CONNECT_TIMEOUT = DEFAULT_CONNECT_TIMEOUT
 
 _FORMAT_SELECTORS: dict[str, str] = {
     "m4a": "ba[ext=m4a][acodec^=mp4a][protocol=https]/ba[protocol=https]",
     "opus": "ba[acodec=opus][protocol=https]/ba[protocol=https]",
     "mp3": "ba[protocol=https]",
 }
-_DEFAULT_TRANSCODE_BITRATES: dict[str, str] = {
-    "m4a": "128k",
-    "mp3": "192k",
-    "opus": "160k",
-}
-_BITRATE_VBR_TOLERANCE = 0.08
-_OPUS_MAX_KBPS_PER_CHANNEL = 256
-_OPUS_MAX_CHANNELS = 8
+
+
+@dataclass(frozen=True)
+class TrackMetadata:
+    title: str
+    artist: str
+    album: str
 
 
 @dataclass(frozen=True)
@@ -50,14 +55,6 @@ class TrackResult:
     artist: str
     album: str
     succeeded: bool
-
-
-@dataclass(frozen=True)
-class EncodingDecision:
-    copy_stream: bool
-    output_format: str
-    target_bitrate: str
-    reason: str
 
 
 def sanitize(name: str, fallback: str) -> str:
@@ -68,9 +65,35 @@ def sanitize(name: str, fallback: str) -> str:
 def prompt_field(label: str, default: str) -> str:
     hint = f" [{default}]" if default else ""
     val = input(f"{label}{hint}: ").strip()
-    if val == "-":
-        return ""
-    return val if val else default
+    return "" if val == "-" else (val or default)
+
+
+def extract_default_metadata(
+    info: dict[str, Any],
+    sticky_artist: str = "",
+    sticky_album: str = "",
+) -> TrackMetadata:
+    default_title = info.get("track") or info.get("title") or "Unknown"
+    artists = info.get("artists")
+    uploader = re.sub(r" - Topic$", "", info.get("uploader") or "")
+    detected_artist = (
+        ", ".join(artists) if artists else (info.get("artist") or uploader)
+    )
+    detected_album = info.get("album") or info.get("playlist_title") or ""
+    return TrackMetadata(
+        title=default_title,
+        artist=sticky_artist or detected_artist,
+        album=sticky_album or detected_album,
+    )
+
+
+def prompt_track_metadata(defaults: TrackMetadata) -> TrackMetadata:
+    print('\nEnter metadata (Enter keeps [default], "-" clears field):')
+    return TrackMetadata(
+        title=prompt_field("Song title", defaults.title),
+        artist=prompt_field("Artist", defaults.artist),
+        album=prompt_field("Album", defaults.album),
+    )
 
 
 def build_candidates(primary_url: str) -> list[str]:
@@ -105,52 +128,53 @@ def build_candidates(primary_url: str) -> list[str]:
     return candidates
 
 
-def get_format_selector(output_format: str = DEFAULT_OUTPUT_FORMAT) -> str:
-    return _FORMAT_SELECTORS[output_format]
-
-
 def _has_youtube_extractor_args(yt_dlp_cmd: Sequence[str]) -> bool:
-    args = list(yt_dlp_cmd)
-    for idx, arg in enumerate(args):
-        val: str | None = None
-        if arg == "--extractor-args" and idx + 1 < len(args):
-            val = args[idx + 1]
-        elif arg.startswith("--extractor-args="):
-            val = arg.split("=", 1)[1]
-        if (
-            val is not None
-            and ":" in val
-            and val.split(":", 1)[0].strip().lower() == "youtube"
-        ):
-            return True
-    return False
+    return any(
+        ":" in val and val.split(":", 1)[0].strip().lower() == "youtube"
+        for val in iter_cli_flag_values(yt_dlp_cmd, "--extractor-args")
+    )
 
 
 def _has_cookie_override(yt_dlp_cmd: Sequence[str]) -> bool:
-    has_browser = False
-    has_file = False
-    for arg in yt_dlp_cmd:
-        if arg == "--cookies-from-browser" or arg.startswith(
-            "--cookies-from-browser="
-        ):
-            has_browser = True
-        elif arg == "--no-cookies-from-browser":
-            has_browser = False
-        elif arg == "--cookies" or arg.startswith("--cookies="):
-            has_file = True
-        elif arg == "--no-cookies":
-            has_file = False
-    return has_browser or has_file
+    return has_active_cli_flag(
+        yt_dlp_cmd, "--cookies-from-browser", "--no-cookies-from-browser"
+    ) or has_active_cli_flag(yt_dlp_cmd, "--cookies", "--no-cookies")
+
+
+def fetch_playlist_urls(
+    playlist_url: str,
+    yt_dlp_cmd: Sequence[str],
+) -> list[str] | None:
+    """Expand a YouTube / YouTube Music playlist URL into individual watch URLs."""
+    try:
+        ids = subprocess.check_output(
+            [
+                *yt_dlp_cmd,
+                "--flat-playlist",
+                "--print", "id",
+                "--",
+                playlist_url,
+            ],
+            text=True,
+        ).splitlines()
+    except subprocess.CalledProcessError:
+        return None
+    host = (
+        "music.youtube.com"
+        if "music.youtube.com" in playlist_url
+        else "www.youtube.com"
+    )
+    return [f"https://{host}/watch?v={vid.strip()}" for vid in ids if vid.strip()]
 
 
 def fetch_track_info(
     video_url: str,
-    yt_dlp_cmd: Sequence[str] | None = None,
+    yt_dlp_cmd: Sequence[str],
     *,
     output_format: str = DEFAULT_OUTPUT_FORMAT,
 ) -> dict[str, Any] | None:
-    base_yt_dlp = list(yt_dlp_cmd) if yt_dlp_cmd is not None else build_yt_dlp_cmd()
-    fmt_selector = get_format_selector(output_format)
+    base_yt_dlp = list(yt_dlp_cmd)
+    fmt_selector = _FORMAT_SELECTORS[output_format]
     if _has_youtube_extractor_args(base_yt_dlp) or _has_cookie_override(base_yt_dlp):
         attempts = [base_yt_dlp]
     else:
@@ -183,38 +207,35 @@ def fetch_track_info(
     return None
 
 
-def parse_content_range(hdr_path: str) -> tuple[int, int, int | None] | None:
+def _parse_response_headers(
+    hdr_path: str,
+) -> tuple[int | None, tuple[int, int, int | None] | None]:
     if not os.path.exists(hdr_path):
-        return None
+        return None, None
     with open(hdr_path, encoding="latin-1") as f:
         text = f.read()
+    blocks = [b for b in re.split(r"\r?\n\r?\n", text.strip()) if b.strip()]
+    block = blocks[-1] if blocks else ""
+    status_match = re.match(r"(?i)^HTTP/\S+\s+(\d{3})\b", block)
+    status = int(status_match.group(1)) if status_match else None
     matches = re.findall(
-        r"(?im)^content-range:\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", text
+        r"(?im)^content-range:\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", block
     )
     if not matches:
-        return None
+        return status, None
     start_s, end_s, total_s = matches[-1]
     total = None if total_s == "*" else int(total_s)
-    return int(start_s), int(end_s), total
+    return status, (int(start_s), int(end_s), total)
+
+
+def parse_content_range(hdr_path: str) -> tuple[int, int, int | None] | None:
+    return _parse_response_headers(hdr_path)[1]
 
 
 def _extract_proxy_arg(args: Sequence[str]) -> str | None:
     """Return the last --proxy value specified in yt-dlp args, or None if unset."""
-    tokens = list(args)
-    proxy: str | None = None
-    idx = 0
-    while idx < len(tokens):
-        tok = tokens[idx]
-        if tok == "--":
-            break
-        if tok == "--proxy" and idx + 1 < len(tokens):
-            proxy = tokens[idx + 1]
-            idx += 2
-            continue
-        if tok.startswith("--proxy="):
-            proxy = tok.split("=", 1)[1]
-        idx += 1
-    return proxy
+    values = iter_cli_flag_values(args, "--proxy")
+    return values[-1] if values else None
 
 
 def download_chunked(
@@ -223,12 +244,10 @@ def download_chunked(
     headers: dict[str, str],
     tmpdir: str,
     *,
-    chunk_size: int | None = None,
-    connect_timeout: int | None = None,
+    chunk_size: int = DEFAULT_CHUNK_SIZE_MIB << 20,
+    connect_timeout: int = DEFAULT_CONNECT_TIMEOUT,
     proxy: str | None = None,
 ) -> bool:
-    effective_chunk_size = CHUNK_SIZE if chunk_size is None else chunk_size
-    effective_timeout = CONNECT_TIMEOUT if connect_timeout is None else connect_timeout
     proxy_args: list[str] = ["--proxy", proxy] if proxy is not None else []
 
     header_args: list[str] = []
@@ -238,24 +257,27 @@ def download_chunked(
 
     chunk_path = os.path.join(tmpdir, "chunk")
     hdr_path = os.path.join(tmpdir, "headers")
-    if os.path.exists(dest):
+    with contextlib.suppress(FileNotFoundError):
         os.remove(dest)
 
     start = 0
+    expected_total: int | None = None
     with open(dest, "wb") as out_f:
         while True:
-            if os.path.exists(hdr_path):
-                os.remove(hdr_path)
-            end = start + effective_chunk_size - 1
+            for tmp_path in (hdr_path, chunk_path):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(tmp_path)
+            end = start + chunk_size - 1
             res = subprocess.run(
                 [
-                    "curl", "-4", "-fL",
-                    "--connect-timeout", str(effective_timeout),
+                    "curl", "-4", "-fLg",
+                    "--connect-timeout", str(connect_timeout),
                     *proxy_args,
                     "-r", f"{start}-{end}",
                     *header_args,
                     "-D", hdr_path,
                     "-o", chunk_path,
+                    "--",
                     url,
                 ],
                 check=False,
@@ -263,371 +285,45 @@ def download_chunked(
             if res.returncode != 0:
                 break
 
-            chunk_len = os.path.getsize(chunk_path)
+            status, content_range = _parse_response_headers(hdr_path)
+            chunk_len = os.path.getsize(chunk_path) if os.path.exists(chunk_path) else 0
             if chunk_len == 0:
-                if start > 0:
+                if start > 0 and expected_total is None and status in (None, 200, 204):
                     return True
                 break
 
             with open(chunk_path, "rb") as chunk_f:
                 shutil.copyfileobj(chunk_f, out_f)
 
-            content_range = parse_content_range(hdr_path)
             if content_range is None:
                 # Server ignored Range and returned the full body (HTTP 200)
-                if start == 0:
+                if start == 0 and (status is None or status == 200):
                     return True
                 break
 
             cr_start, cr_end, total = content_range
-            if cr_start != start:
+            if (
+                (status is not None and status != 206)
+                or cr_start != start
+                or cr_end < cr_start
+                or chunk_len != cr_end - cr_start + 1
+                or (total is not None and cr_end >= total)
+                or (expected_total is not None and total != expected_total)
+            ):
                 break
             if total is not None:
-                if cr_end + 1 >= total:
+                expected_total = total
+                if cr_end + 1 == total:
                     return True
                 start = cr_end + 1
             else:
-                if chunk_len < effective_chunk_size:
+                if chunk_len < chunk_size:
                     return True
                 start += chunk_len
 
-    if os.path.exists(dest):
+    with contextlib.suppress(FileNotFoundError):
         os.remove(dest)
     return False
-
-
-def is_aac_stream(info: dict[str, Any]) -> bool:
-    acodec = (info.get("acodec") or "").lower()
-    return acodec.startswith("mp4a") or acodec == "aac"
-
-
-def is_opus_stream(info: dict[str, Any]) -> bool:
-    acodec = (info.get("acodec") or "").lower()
-    return acodec == "opus" or acodec.startswith("opus")
-
-
-def stream_matches_format(info: dict[str, Any], output_format: str) -> bool:
-    if output_format == "m4a":
-        return is_aac_stream(info)
-    if output_format == "opus":
-        return is_opus_stream(info)
-    return False
-
-
-def _has_video_stream(info: dict[str, Any]) -> bool:
-    vcodec = info.get("vcodec")
-    return (
-        isinstance(vcodec, str)
-        and bool(vcodec.strip())
-        and vcodec.strip().lower() != "none"
-    )
-
-
-def extract_source_bitrate_kbps(info: dict[str, Any]) -> float | None:
-    fields = ("abr",) if _has_video_stream(info) else ("abr", "tbr")
-    for field in fields:
-        val = info.get(field)
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
-            kbps = float(val)
-            if math.isfinite(kbps) and kbps > 0:
-                return kbps
-    return None
-
-
-def extract_audio_channels(info: dict[str, Any]) -> int | None:
-    val = info.get("audio_channels")
-    if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
-        return val
-    return None
-
-
-def _safe_ffmpeg_path(path: str) -> str:
-    if not os.path.isabs(path) and (
-        path.startswith("-") or ":" in path.split(os.sep, 1)[0]
-    ):
-        return os.path.join(".", path)
-    return path
-
-
-def probe_audio_bitrate(path: str) -> float | None:
-    """Probe actual audio bitrate in kbps from a downloaded file."""
-    safe_path = _safe_ffmpeg_path(path)
-    ffprobe_bin = shutil.which("ffprobe")
-    if ffprobe_bin:
-        try:
-            res = subprocess.run(
-                [
-                    ffprobe_bin,
-                    "-v", "error",
-                    "-show_entries", "stream=codec_type,bit_rate:format=bit_rate",
-                    "-of", "json",
-                    safe_path,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if res.returncode == 0 and res.stdout:
-                data = json.loads(res.stdout)
-                candidates: list[Any] = []
-                streams = data.get("streams")
-                has_video = False
-                if isinstance(streams, list):
-                    audio_added = False
-                    for stream in streams:
-                        if not isinstance(stream, dict):
-                            continue
-                        codec_type = stream.get("codec_type")
-                        if codec_type == "video":
-                            has_video = True
-                        elif not audio_added and codec_type in (None, "audio"):
-                            candidates.append(stream.get("bit_rate"))
-                            audio_added = True
-                fmt = data.get("format")
-                if not has_video and isinstance(fmt, dict):
-                    candidates.append(fmt.get("bit_rate"))
-                for raw_rate in candidates:
-                    if raw_rate is None:
-                        continue
-                    try:
-                        bps = float(raw_rate)
-                    except (ValueError, TypeError):
-                        continue
-                    if math.isfinite(bps) and bps > 0:
-                        return bps / 1000.0
-        except (OSError, json.JSONDecodeError):
-            pass
-
-    try:
-        res = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-i", safe_path],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        stderr = res.stderr or ""
-        stream_match = re.search(r"Audio:.*?(\d+)\s*kb/s", stderr)
-        if stream_match:
-            kbps = float(stream_match.group(1))
-            if kbps > 0:
-                return kbps
-        if "Video:" not in stderr:
-            fmt_match = re.search(r"bitrate:\s*(\d+)\s*kb/s", stderr)
-            if fmt_match:
-                kbps = float(fmt_match.group(1))
-                if kbps > 0:
-                    return kbps
-    except (OSError, ValueError):
-        pass
-    return None
-
-
-def probe_audio_channels(path: str) -> int | None:
-    """Probe audio channel count from a downloaded file."""
-    safe_path = _safe_ffmpeg_path(path)
-    ffprobe_bin = shutil.which("ffprobe")
-    if ffprobe_bin:
-        try:
-            res = subprocess.run(
-                [
-                    ffprobe_bin,
-                    "-v", "error",
-                    "-select_streams", "a:0",
-                    "-show_entries", "stream=channels",
-                    "-of", "json",
-                    safe_path,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if res.returncode == 0 and res.stdout:
-                data = json.loads(res.stdout)
-                streams = data.get("streams")
-                if isinstance(streams, list) and streams and isinstance(streams[0], dict):
-                    channels = streams[0].get("channels")
-                    if isinstance(channels, int) and not isinstance(channels, bool) and channels >= 1:
-                        return channels
-        except (OSError, json.JSONDecodeError):
-            pass
-
-    try:
-        res = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-i", safe_path],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        stderr = res.stderr or ""
-        audio_line = re.search(r"Audio:[^\n]+", stderr)
-        if audio_line:
-            line = audio_line.group(0).lower()
-            if "mono" in line:
-                return 1
-            if "stereo" in line:
-                return 2
-            if "quad" in line:
-                return 4
-            if "5.1" in line:
-                return 6
-            if "7.1" in line:
-                return 8
-            ch_match = re.search(r"\b(\d+)\s*channels\b", line)
-            if ch_match:
-                channels = int(ch_match.group(1))
-                if channels >= 1:
-                    return channels
-    except OSError:
-        pass
-    return None
-
-
-def _clamp_opus_bitrate(
-    normalized_rate: str, target_kbps: float, channels: int | None
-) -> tuple[str, bool]:
-    effective_channels = min(
-        channels if (channels is not None and channels >= 1) else 2,
-        _OPUS_MAX_CHANNELS,
-    )
-    max_kbps = effective_channels * _OPUS_MAX_KBPS_PER_CHANNEL
-    if target_kbps > max_kbps:
-        return f"{max_kbps}k", True
-    return normalized_rate, False
-
-
-def decide_encoding(
-    info: dict[str, Any],
-    output_format: str = DEFAULT_OUTPUT_FORMAT,
-    audio_bitrate: str = DEFAULT_AUDIO_BITRATE,
-    *,
-    source_kbps: float | None = None,
-    audio_channels: int | None = None,
-) -> EncodingDecision:
-    normalized_bitrate = normalize_audio_bitrate(audio_bitrate)
-    src_kbps = (
-        source_kbps
-        if source_kbps is not None
-        else extract_source_bitrate_kbps(info)
-    )
-    target_kbps = parse_bitrate_kbps(normalized_bitrate)
-    codec_label = "AAC" if output_format == "m4a" else output_format.upper()
-
-    if stream_matches_format(info, output_format):
-        if target_kbps is None:
-            return EncodingDecision(True, output_format, "", "copying stream")
-        if src_kbps is None:
-            return EncodingDecision(
-                True,
-                output_format,
-                "",
-                f"copying native stream; source bitrate unknown, requested {normalized_bitrate} not verified",
-            )
-        if src_kbps > target_kbps * (1.0 + _BITRATE_VBR_TOLERANCE):
-            rate = normalized_bitrate
-            clamped = False
-            if output_format == "opus":
-                channels = (
-                    audio_channels
-                    if audio_channels is not None
-                    else extract_audio_channels(info)
-                )
-                rate, clamped = _clamp_opus_bitrate(rate, target_kbps, channels)
-            reason = (
-                f"re-encoding to {codec_label} {rate} (clamped from {normalized_bitrate} for libopus limit)"
-                if clamped
-                else f"re-encoding to {codec_label} {rate}"
-            )
-            return EncodingDecision(False, output_format, rate, reason)
-        if src_kbps < target_kbps * (1.0 - _BITRATE_VBR_TOLERANCE):
-            return EncodingDecision(
-                True,
-                output_format,
-                "",
-                f"copying native stream; source (~{round(src_kbps)} kbps) is below requested {normalized_bitrate}, skipping upsample",
-            )
-        return EncodingDecision(True, output_format, "", "copying stream")
-
-    if target_kbps is None:
-        rate = _DEFAULT_TRANSCODE_BITRATES[output_format]
-        return EncodingDecision(
-            False,
-            output_format,
-            rate,
-            f"transcoding to {codec_label} {rate}",
-        )
-
-    rate = normalized_bitrate
-    clamped = False
-    if output_format == "opus":
-        channels = (
-            audio_channels
-            if audio_channels is not None
-            else extract_audio_channels(info)
-        )
-        rate, clamped = _clamp_opus_bitrate(rate, target_kbps, channels)
-    reason = (
-        f"transcoding to {codec_label} {rate} (clamped from {normalized_bitrate} for libopus limit)"
-        if clamped
-        else f"transcoding to {codec_label} {rate}"
-    )
-    return EncodingDecision(False, output_format, rate, reason)
-
-
-def build_ffmpeg_cmd(
-    src: str,
-    dest: str,
-    *,
-    copy_stream: bool,
-    title: str = "",
-    artist: str = "",
-    album: str = "",
-    output_format: str = DEFAULT_OUTPUT_FORMAT,
-    bitrate: str | None = None,
-) -> list[str]:
-    cmd = [
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
-        "-i", _safe_ffmpeg_path(src), "-vn",
-    ]
-    if copy_stream:
-        cmd += ["-c:a", "copy"]
-    else:
-        effective_bitrate = bitrate or _DEFAULT_TRANSCODE_BITRATES[output_format]
-        if output_format == "m4a":
-            cmd += ["-c:a", "aac", "-b:a", effective_bitrate]
-        elif output_format == "mp3":
-            cmd += [
-                "-c:a", "libmp3lame",
-                "-b:a", effective_bitrate,
-                "-id3v2_version", "3",
-            ]
-        elif output_format == "opus":
-            cmd += [
-                "-af",
-                "aformat=channel_layouts=7.1|6.1|5.1|5.0|quad|3.0|stereo|mono",
-                "-c:a",
-                "libopus",
-                "-b:a",
-                effective_bitrate,
-            ]
-        else:
-            raise ValueError(f"Unsupported output format: {output_format}")
-    if output_format == "m4a":
-        cmd += ["-movflags", "+faststart"]
-    if title:
-        cmd += ["-metadata", f"title={title}"]
-    if artist:
-        cmd += ["-metadata", f"artist={artist}"]
-    if album:
-        cmd += ["-metadata", f"album={album}"]
-    cmd.append(_safe_ffmpeg_path(dest))
-    return cmd
-
-
-def _format_audio_status(
-    acodec: str, source_kbps: float | None, decision: EncodingDecision
-) -> str:
-    abr_str = f" (~{round(source_kbps)} kbps)" if source_kbps else ""
-    return f"Audio: {acodec}{abr_str} ({decision.reason})"
 
 
 def download_track(
@@ -635,33 +331,16 @@ def download_track(
     sticky_artist: str = "",
     sticky_album: str = "",
     *,
-    yt_dlp_cmd: Sequence[str] | None = None,
-    config: Config | None = None,
+    yt_dlp_cmd: Sequence[str],
+    config: Config,
+    metadata_prompter: Callable[[TrackMetadata], TrackMetadata] = prompt_track_metadata,
 ) -> TrackResult:
-    base_dir = os.fspath(config.output_dir_path) if config is not None else BASE_DIR
-    output_format = (
-        config.output_format if config is not None else DEFAULT_OUTPUT_FORMAT
-    )
-    audio_bitrate = (
-        config.audio_bitrate if config is not None else DEFAULT_AUDIO_BITRATE
-    )
-    chunk_size = config.chunk_size_bytes if config is not None else CHUNK_SIZE
-    connect_timeout = (
-        config.connect_timeout if config is not None else CONNECT_TIMEOUT
-    )
-    effective_yt_dlp_cmd: Sequence[str] | None = yt_dlp_cmd
-    if effective_yt_dlp_cmd is None and config is not None:
-        effective_yt_dlp_cmd = build_yt_dlp_cmd(
-            cookies_from_browser=config.cookies_from_browser,
-            extra_args=config.yt_dlp_args,
-        )
-    proxy = _extract_proxy_arg(config.yt_dlp_args) if config is not None else None
-    if proxy is None and effective_yt_dlp_cmd is not None:
-        proxy = _extract_proxy_arg(effective_yt_dlp_cmd)
+    base_dir = os.fspath(config.output_dir_path)
+    proxy = _extract_proxy_arg(config.yt_dlp_args)
 
     print(f"\nFetching info for: {video_url}")
     info = fetch_track_info(
-        video_url, yt_dlp_cmd=effective_yt_dlp_cmd, output_format=output_format
+        video_url, yt_dlp_cmd=yt_dlp_cmd, output_format=config.output_format
     )
     if not info:
         print(f"Skipping unavailable track: {video_url}", file=sys.stderr)
@@ -671,38 +350,33 @@ def download_track(
     acodec = info.get("acodec") or "unknown"
     source_kbps = extract_source_bitrate_kbps(info)
     audio_channels = extract_audio_channels(info)
-    target_kbps = parse_bitrate_kbps(audio_bitrate)
-    matches_format = stream_matches_format(info, output_format)
+    target_kbps = parse_bitrate_kbps(config.audio_bitrate)
+    matches_format = stream_matches_format(info, config.output_format)
     needs_bitrate_probe = (
         source_kbps is None
         and matches_format
         and target_kbps is not None
     )
-    will_reencode = (
-        not matches_format
-        or (
-            source_kbps is not None
-            and target_kbps is not None
-            and source_kbps > target_kbps * (1.0 + _BITRATE_VBR_TOLERANCE)
-        )
+    will_reencode = not matches_format or exceeds_target_bitrate(
+        source_kbps, target_kbps
     )
     needs_channel_probe = (
-        output_format == "opus"
+        config.output_format == "opus"
         and audio_channels is None
         and target_kbps is not None
-        and target_kbps > _OPUS_MAX_KBPS_PER_CHANNEL
+        and target_kbps > OPUS_MAX_KBPS_PER_CHANNEL
         and (will_reencode or needs_bitrate_probe)
     )
     decision: EncodingDecision | None = None
     if not (needs_bitrate_probe or needs_channel_probe):
         decision = decide_encoding(
             info,
-            output_format,
-            audio_bitrate,
+            config.output_format,
+            config.audio_bitrate,
             source_kbps=source_kbps,
             audio_channels=audio_channels,
         )
-        print(_format_audio_status(acodec, source_kbps, decision))
+        print(format_audio_status(acodec, source_kbps, decision))
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_audio = os.path.join(tmpdir, "audio")
@@ -714,8 +388,8 @@ def download_track(
                 tmp_audio,
                 headers,
                 tmpdir,
-                chunk_size=chunk_size,
-                connect_timeout=connect_timeout,
+                chunk_size=config.chunk_size_bytes,
+                connect_timeout=config.connect_timeout,
                 proxy=proxy,
             ):
                 break
@@ -727,38 +401,23 @@ def download_track(
             if needs_bitrate_probe:
                 source_kbps = probe_audio_bitrate(tmp_audio)
             if needs_channel_probe and (
-                not matches_format
-                or (
-                    source_kbps is not None
-                    and target_kbps is not None
-                    and source_kbps > target_kbps * (1.0 + _BITRATE_VBR_TOLERANCE)
-                )
+                not matches_format or exceeds_target_bitrate(source_kbps, target_kbps)
             ):
                 audio_channels = probe_audio_channels(tmp_audio)
             decision = decide_encoding(
                 info,
-                output_format,
-                audio_bitrate,
+                config.output_format,
+                config.audio_bitrate,
                 source_kbps=source_kbps,
                 audio_channels=audio_channels,
             )
-            print(_format_audio_status(acodec, source_kbps, decision))
+            print(format_audio_status(acodec, source_kbps, decision))
 
-        default_title = info.get("track") or info.get("title") or "Unknown"
-        artists = info.get("artists")
-        uploader = re.sub(r" - Topic$", "", info.get("uploader") or "")
-        detected_artist = (
-            ", ".join(artists) if artists else (info.get("artist") or uploader)
-        )
-        detected_album = info.get("album") or info.get("playlist_title") or ""
+        defaults = extract_default_metadata(info, sticky_artist, sticky_album)
+        meta = metadata_prompter(defaults)
 
-        print('\nEnter metadata (Enter keeps [default], "-" clears field):')
-        title = prompt_field("Song title", default_title)
-        artist = prompt_field("Artist", sticky_artist or detected_artist)
-        album = prompt_field("Album", sticky_album or detected_album)
-
-        folder_artist = sanitize(artist, "Unknown Artist")
-        file_title = sanitize(title, "Unknown Title")
+        folder_artist = sanitize(meta.artist, "Unknown Artist")
+        file_title = sanitize(meta.title, "Unknown Title")
         target_dir = os.path.join(base_dir, folder_artist)
         try:
             os.makedirs(target_dir, exist_ok=True)
@@ -768,16 +427,16 @@ def download_track(
                 file=sys.stderr,
             )
             return TrackResult(sticky_artist, sticky_album, False)
-        out_file = os.path.join(target_dir, f"{file_title}.{output_format}")
+        out_file = os.path.join(target_dir, f"{file_title}.{config.output_format}")
 
         cmd = build_ffmpeg_cmd(
             tmp_audio,
             out_file,
             copy_stream=decision.copy_stream,
-            title=title,
-            artist=artist,
-            album=album,
-            output_format=output_format,
+            title=meta.title,
+            artist=meta.artist,
+            album=meta.album,
+            output_format=config.output_format,
             bitrate=decision.target_bitrate or None,
         )
 
@@ -787,4 +446,4 @@ def download_track(
             print(f"ERROR: ffmpeg failed for {video_url}", file=sys.stderr)
             return TrackResult(sticky_artist, sticky_album, False)
         print(f"Saved: {out_file}")
-        return TrackResult(artist, album, True)
+        return TrackResult(meta.artist, meta.album, True)

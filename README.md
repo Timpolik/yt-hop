@@ -11,7 +11,7 @@ A lightweight command-line YouTube and YouTube Music audio downloader with autom
 ## Features
 
 - **Automatic CDN failover:** Parses `mn` and `fvip` from the stream URL to try alternate `googlevideo.com` nodes when the primary host fails to connect.
-- **Full-speed chunked downloads:** Forwards `yt-dlp`'s `http_headers` and fetches streams in configurable HTTP `Range` chunks (default: `10 MiB`, tracking `Content-Range`), avoiding YouTube's single-GET DASH throttling.
+- **Full-speed chunked downloads:** Forwards `yt-dlp`'s `http_headers` and fetches streams in configurable HTTP `Range` chunks (default: `10 MiB`), validating HTTP status, `Content-Range` spans, and total byte length across chunks so truncated or malformed responses cleanly fail over to backup CDN hosts while avoiding YouTube's single-GET DASH throttling.
 - **Fast extraction with fallback:** Queries YouTube's JS-less `visionos` client first to avoid JS challenge overhead, automatically falling back to default clients (`--js-runtimes <deno|node> --remote-components ejs:github`) for restricted or made-for-kids tracks.
 - **Upfront dependency checks:** Probes required external tools (`yt-dlp`, `curl`, `ffmpeg`, and `deno` or `node`) before making network requests and reports any missing tools clearly.
 - **Single tracks and playlists:** Accepts both individual video URLs and `/playlist` URLs (YouTube and YouTube Music), skipping unavailable tracks instead of aborting the batch.
@@ -119,7 +119,7 @@ After each track downloads, you will be prompted for **Song title**, **Artist**,
 - Press **Enter** to keep the `[default]` value.
 - Enter **`-`** to clear the field.
 - On playlists, the **Artist** and **Album** you enter carry over as defaults for the next track.
-- Press **`Ctrl+C`** at any time to cancel cleanly (exits with status code `130`).
+- Press **`Ctrl+C`** (or **`Ctrl+D`**) at any time to cancel cleanly (exits with status code `130`).
 
 ## Configuration
 
@@ -171,19 +171,51 @@ Pass `--config PATH` before or after `config` (e.g. `yt-hop --config /path/to/co
 
 #### Output Format & Bitrate Behavior
 
-- **`auto` (default):** Stream-copies native matching audio untouched (`m4a` ← AAC, `opus` ← Opus). When transcoding is needed (different format or non-matching fallback stream), uses `128k` AAC for `m4a`, `192k` `libmp3lame` for `mp3`, and `160k` `libopus` for `opus`.
+- **`auto` (default):** Stream-copies native matching audio untouched (`m4a` ← AAC, `opus` ← Opus). When transcoding is needed (different format or non-matching fallback stream), uses `128k` AAC for `m4a`, `192k` `libmp3lame` (ID3v2.3) for `mp3`, and `160k` `libopus` for `opus`.
 - **Explicit bitrate (e.g. `96k`, `128k`, `256k`, `320k`):**
   - **Different format** (or non-matching fallback stream): transcodes to the requested bitrate.
   - **Same native format:** copies the native stream whenever the target bitrate is equal to or higher than the source (within ±8% VBR tolerance, so nominal ~129 kbps `itag 140` AAC copies cleanly at `128k`), and prints a clear notice whenever the source bitrate is below the requested target instead of performing a lossy upsample. Re-encodes down only when the target bitrate is strictly lower than the source. If `yt-dlp` omits bitrate metadata, `yt-hop` probes the downloaded temporary file (`ffprobe` if installed, else `ffmpeg -i`) before deciding.
+  - **Opus limits:** when transcoding to `opus`, bitrates above `libopus`'s `256 kbps` per-channel limit (capped at 8 channels) are automatically clamped—probing the downloaded file's channel count if needed—and surround channel layouts are normalized for `libopus`.
 
 #### `yt-dlp` Overrides
 
-`yt-hop` automatically resolves `yt-dlp` (preferring the active Python environment with `PATH` fallback) and detects `deno` or `node` for `--js-runtimes` in `yt_hop/deps.py`. Custom `yt_dlp_args` are appended without breaking automatic runtime resolution; if you explicitly supply `--js-runtimes` / `--no-js-runtimes`, `--remote-components` / `--no-remote-components`, or `youtube:` `--extractor-args`, `yt-hop` respects your override instead of injecting conflicting defaults. If `--proxy` is present in `yt_dlp_args`, `yt-hop` also forwards it to `curl` so IP-signed stream downloads use the same proxy.
+`yt-hop` automatically resolves `yt-dlp` (preferring the active Python environment with `PATH` fallback) and detects `deno` or `node` for `--js-runtimes` in `yt_hop/deps.py`. Custom `yt_dlp_args` are appended without breaking automatic runtime resolution (passing `--` inside `yt_dlp_args` is rejected because `yt-hop` appends extraction flags and `--` before the URL):
+- If you supply `--js-runtimes` or `--no-js-runtimes`, `yt-hop` respects your setting and skips requiring `deno` or `node` during startup dependency checks.
+- If you supply `--remote-components` or `--no-remote-components`, `yt-hop` leaves it untouched instead of injecting `ejs:github`.
+- If you supply `youtube:` `--extractor-args` or active cookies (`--cookies-from-browser` / `--cookies`), `yt-hop` skips the `visionos` attempt and queries default clients directly.
+- If `--proxy` is present in `yt_dlp_args`, `yt-hop` also forwards it to `curl` so IP-signed stream downloads use the same proxy.
 
 ## How It Works
 
-1. **Load config & check dependencies:** Loads `config.toml` (if present), applies any one-time CLI overrides, validates all values upfront, and verifies `yt-dlp`, `curl`, `ffmpeg`, and a JS runtime (`deno` or `node`) are available before making any network requests.
+1. **Load config & check dependencies:** Loads `config.toml` (if present), applies any one-time CLI overrides, validates all values upfront, and verifies `yt-dlp`, `curl`, `ffmpeg`, and a JS runtime (`deno` or `node`, unless overridden in `yt_dlp_args`) are available before making any network requests.
 2. **Extract:** Fetches best HTTPS audio stream metadata matching the chosen `output_format` via `yt-dlp` (trying `visionos` first, then default clients).
 3. **Build CDN candidates:** Constructs fallback URLs by swapping the active `mn` node and `rr<fvip>---` prefix with `fallback_count=1`.
-4. **Download:** Tries each candidate with `curl -4 --connect-timeout <connect_timeout>` in `<chunk_size_mib>` MiB `Range` chunks until one succeeds.
+4. **Download:** Tries each candidate with `curl -4 -fLg --connect-timeout <connect_timeout>` (passing `--` before the stream URL to disable URL globbing and option parsing) in `<chunk_size_mib>` MiB `Range` chunks, validating HTTP status, `Content-Range` byte spans, and total byte length across chunks until one succeeds.
 5. **Tag & package:** Prompts for metadata, sanitizes folder/file names, and writes `<output_dir>/<Artist>/<Title>.<ext>` via `ffmpeg` (lossless stream copy when format and bitrate permit, otherwise transcoding to the target format/bitrate with metadata tags).
+
+## Project Structure & Development
+
+`yt-hop` uses only the Python 3.11+ standard library at runtime alongside `yt-dlp[default]`:
+
+```text
+yt-hop/
+├── yt_hop/
+│   ├── __init__.py      # Package version metadata
+│   ├── __main__.py      # `python3 -m yt_hop` entry point
+│   ├── audio.py         # Codec matching, ffprobe/ffmpeg probing, encoding policy & ffmpeg commands
+│   ├── cli.py           # Main CLI parser, override/output-dir validation & track orchestration
+│   ├── config.py        # Config schema, XDG path resolution, TOML validation & atomic persistence
+│   ├── config_cli.py    # `yt-hop config` subcommand parser, routing & output formatting
+│   ├── deps.py          # Upfront dependency probing & `--`-aware yt-dlp flag helpers
+│   └── downloader.py    # Playlist expansion, yt-dlp extraction, CDN failover, chunked curl & prompts
+├── tests/               # Standard-library unittest suite covering each module
+├── config.example.toml  # Commented default configuration template
+└── pyproject.toml       # Package metadata and `yt-hop` console script entry point
+```
+
+Run syntax checks and the unit test suite from the repository root:
+
+```bash
+python3 -m py_compile yt_hop/*.py tests/*.py
+python3 -m unittest discover -s tests -v
+```
