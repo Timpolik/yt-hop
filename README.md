@@ -24,9 +24,9 @@ A lightweight command-line YouTube and YouTube Music audio downloader with autom
 - Linux or macOS
 - Python 3.11+
 - [`pipx`](https://pipx.pypa.io/) *(recommended for installation and managed `yt-dlp` updates)*
-- `curl`
-- `ffmpeg`
-- `deno` or `node` *(JavaScript runtime auto-detected for `yt-dlp`, preferring `deno` when both are installed)*
+- [`curl`](https://curl.se/)
+- [`ffmpeg`](https://ffmpeg.org/)
+- [`deno`](https://deno.com/) or [`node`](https://nodejs.org/) *(JavaScript runtime auto-detected for `yt-dlp`, preferring `deno` when both are installed)*
 - [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) *(installed automatically as `yt-dlp[default]` when using `pipx`; required on `PATH` only if running directly from a cloned repo without `pipx`)*
 
 ## Installation
@@ -210,6 +210,7 @@ yt-hop/
 │   └── downloader.py    # Playlist expansion, yt-dlp extraction, CDN failover, chunked curl & prompts
 ├── tests/               # Standard-library unittest suite covering each module
 ├── config.example.toml  # Commented default configuration template
+├── LICENSE              # PolyForm Noncommercial License 1.0.0
 └── pyproject.toml       # Package metadata and `yt-hop` console script entry point
 ```
 
@@ -219,3 +220,15 @@ Run syntax checks and the unit test suite from the repository root:
 python3 -m py_compile yt_hop/*.py tests/*.py
 python3 -m unittest discover -s tests -v
 ```
+
+## Contributing
+
+Bug reports and feature ideas are welcome via [GitHub Issues](https://github.com/Timpolik/yt-hop/issues). External pull requests are not currently accepted, as `yt-hop` is maintained as a personal project.
+
+## License
+
+`yt-hop` is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE) — free to use, modify, and share for personal and noncommercial purposes; commercial use is not permitted.
+
+> Required Notice: Copyright (c) 2026 Timpolik (https://github.com/Timpolik/yt-hop)
+
+This license applies strictly to `yt-hop`. External dependencies and tools installed separately via `pipx`, `pip`, or your system package manager (`yt-dlp`, `curl`, `ffmpeg`, `deno`, `node`, and `pipx`) are not bundled in this repository and remain governed by their own respective licenses.
