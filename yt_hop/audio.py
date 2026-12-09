@@ -1,10 +1,14 @@
+import contextlib
+import errno
 import json
 import math
 import os
 import re
 import shutil
+import stat
 import subprocess
-from collections.abc import Sequence
+import tempfile
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -293,6 +297,35 @@ def build_ffmpeg_cmd(
             cmd += ["-metadata", f"{key}={val}"]
     cmd.append(_safe_ffmpeg_path(dest))
     return cmd
+
+
+def run_ffmpeg_atomic(
+    dest: str | os.PathLike[str],
+    build_cmd: Callable[[str], Sequence[str]],
+) -> None:
+    """Run an ffmpeg command writing to a staged file in dest's directory, then atomically replace dest."""
+    dest_path = os.fspath(dest)
+    dest_dir = os.path.dirname(dest_path) or "."
+    ext = os.path.splitext(dest_path)[1]
+    existing_mode: int | None = None
+    try:
+        st = os.lstat(dest_path)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(errno.EISDIR, "Is a directory", dest_path)
+        if stat.S_ISREG(st.st_mode):
+            existing_mode = stat.S_IMODE(st.st_mode)
+
+    with tempfile.TemporaryDirectory(dir=dest_dir, prefix=".yt-hop-") as stage_dir:
+        tmp_dest = os.path.join(stage_dir, f"output{ext}")
+        cmd = list(build_cmd(tmp_dest))
+        subprocess.run(cmd, check=True)
+        if existing_mode is not None:
+            with contextlib.suppress(OSError):
+                os.chmod(tmp_dest, existing_mode)
+        os.replace(tmp_dest, dest_path)
 
 
 def format_audio_status(

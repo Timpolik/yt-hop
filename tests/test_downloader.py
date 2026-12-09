@@ -23,6 +23,12 @@ def _track_info(**overrides: Any) -> dict[str, Any]:
     return {"url": _STREAM_URL, "acodec": "mp4a.40.2", "title": "Song", **overrides}
 
 
+def _fake_ffmpeg_write(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[bytes]:
+    with open(cmd[-1], "wb") as f:
+        f.write(b"ENCODED")
+    return subprocess.CompletedProcess(cmd, 0)
+
+
 def _run_download_track(
     info: dict[str, Any] | None,
     *,
@@ -33,11 +39,12 @@ def _run_download_track(
     ffmpeg_side_effect: Any = None,
     extra_patches: dict[str, Any] | None = None,
     metadata_prompter: Any = None,
+    output_dir: str | None = None,
 ) -> tuple[downloader.TrackResult, str, str, dict[str, Any]]:
     stdout, stderr = io.StringIO(), io.StringIO()
     mocks: dict[str, Any] = {}
     with contextlib.ExitStack() as stack:
-        tmpdir = stack.enter_context(tempfile.TemporaryDirectory())
+        tmpdir = output_dir or stack.enter_context(tempfile.TemporaryDirectory())
         cfg = Config(output_dir=tmpdir, **(config_kwargs or {}))
         mocks["fetch"] = stack.enter_context(
             patch("yt_hop.downloader.fetch_track_info", return_value=info)
@@ -48,9 +55,9 @@ def _run_download_track(
         mocks["input"] = stack.enter_context(
             patch("builtins.input", side_effect=list(inputs))
         )
-        run_kwargs = {"side_effect": ffmpeg_side_effect} if ffmpeg_side_effect else {}
+        effect = _fake_ffmpeg_write if ffmpeg_side_effect is None else ffmpeg_side_effect
         mocks["ffmpeg"] = stack.enter_context(
-            patch("yt_hop.downloader.subprocess.run", **run_kwargs)
+            patch("yt_hop.audio.subprocess.run", side_effect=effect)
         )
         for target, val in (extra_patches or {}).items():
             kw = {"side_effect": val} if isinstance(val, BaseException) else {"return_value": val}
@@ -451,15 +458,93 @@ class DownloadTrackTests(unittest.TestCase):
         self.assertIn("Skipping unavailable track", err)
 
     def test_ffmpeg_failure_skips_track_and_preserves_sticky_metadata(self) -> None:
-        result, _, err, _ = _run_download_track(
-            _track_info(),
-            url="https://www.youtube.com/watch?v=fffail",
-            sticky=("Prev Artist", "Prev Album"),
-            inputs=("Song", "New Artist", "New Album"),
-            ffmpeg_side_effect=subprocess.CalledProcessError(1, "ffmpeg"),
+        with tempfile.TemporaryDirectory() as out_dir:
+            artist_dir = os.path.join(out_dir, "New Artist")
+            os.makedirs(artist_dir)
+            existing = os.path.join(artist_dir, "Song.m4a")
+            with open(existing, "wb") as f:
+                f.write(b"EXISTING_TRACK")
+
+            def failing_ffmpeg(cmd: list[str], check: bool = False) -> None:
+                with open(cmd[-1], "wb") as f:
+                    f.write(b"PARTIAL")
+                raise subprocess.CalledProcessError(1, "ffmpeg")
+
+            result, _, err, _ = _run_download_track(
+                _track_info(),
+                url="https://www.youtube.com/watch?v=fffail",
+                sticky=("Prev Artist", "Prev Album"),
+                inputs=("Song", "New Artist", "New Album"),
+                ffmpeg_side_effect=failing_ffmpeg,
+                output_dir=out_dir,
+            )
+            self.assertEqual(result, downloader.TrackResult("Prev Artist", "Prev Album", False))
+            self.assertIn("ERROR: ffmpeg failed", err)
+            self.assertEqual(os.listdir(artist_dir), ["Song.m4a"])
+            with open(existing, "rb") as f:
+                self.assertEqual(f.read(), b"EXISTING_TRACK")
+
+    def test_ffmpeg_interrupt_cleans_up_staged_output_and_preserves_existing(self) -> None:
+        with tempfile.TemporaryDirectory() as out_dir:
+            artist_dir = os.path.join(out_dir, "Artist")
+            os.makedirs(artist_dir)
+            existing = os.path.join(artist_dir, "Song.m4a")
+            with open(existing, "wb") as f:
+                f.write(b"EXISTING_TRACK")
+
+            def interrupted_ffmpeg(cmd: list[str], check: bool = False) -> None:
+                with open(cmd[-1], "wb") as f:
+                    f.write(b"PARTIAL")
+                raise KeyboardInterrupt()
+
+            with self.assertRaises(KeyboardInterrupt):
+                _run_download_track(
+                    _track_info(),
+                    ffmpeg_side_effect=interrupted_ffmpeg,
+                    output_dir=out_dir,
+                )
+            self.assertEqual(os.listdir(artist_dir), ["Song.m4a"])
+            with open(existing, "rb") as f:
+                self.assertEqual(f.read(), b"EXISTING_TRACK")
+
+    def test_ffmpeg_replace_oserror_skips_track_and_cleans_up(self) -> None:
+        with tempfile.TemporaryDirectory() as out_dir:
+            artist_dir = os.path.join(out_dir, "Artist")
+            os.makedirs(artist_dir)
+            result, _, err, _ = _run_download_track(
+                _track_info(),
+                sticky=("Prev Artist", "Prev Album"),
+                extra_patches={"yt_hop.audio.os.replace": PermissionError("denied")},
+                output_dir=out_dir,
+            )
+            self.assertEqual(result, downloader.TrackResult("Prev Artist", "Prev Album", False))
+            self.assertIn("Failed to write output file", err)
+            self.assertEqual(os.listdir(artist_dir), [])
+
+    def test_ffmpeg_failure_or_interrupt_removes_newly_created_empty_artist_dir(self) -> None:
+        cases = (
+            ("called_process_error", subprocess.CalledProcessError(1, "ffmpeg"), None, False),
+            ("replace_oserror", None, {"yt_hop.audio.os.replace": PermissionError("denied")}, False),
+            ("keyboard_interrupt", KeyboardInterrupt(), None, True),
         )
-        self.assertEqual(result, downloader.TrackResult("Prev Artist", "Prev Album", False))
-        self.assertIn("ERROR: ffmpeg failed", err)
+        for name, ff_effect, extra, expect_raise in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as out_dir:
+                if expect_raise:
+                    with self.assertRaises(KeyboardInterrupt):
+                        _run_download_track(
+                            _track_info(),
+                            ffmpeg_side_effect=ff_effect,
+                            output_dir=out_dir,
+                        )
+                else:
+                    result, _, _, _ = _run_download_track(
+                        _track_info(),
+                        ffmpeg_side_effect=ff_effect,
+                        extra_patches=extra,
+                        output_dir=out_dir,
+                    )
+                    self.assertFalse(result.succeeded)
+                self.assertEqual(os.listdir(out_dir), [])
 
     def test_output_dir_makedirs_error_skips_track_cleanly(self) -> None:
         result, _, err, _ = _run_download_track(
@@ -523,37 +608,53 @@ class DownloadTrackTests(unittest.TestCase):
                 self.assertEqual(mocks["download"].call_args.kwargs["proxy"], expected_proxy)
 
     def test_download_track_uses_config_and_probes_missing_bitrate_after_download(self) -> None:
-        res, out, _, mocks = _run_download_track(
-            _track_info(),
-            config_kwargs={
-                "output_format": "m4a",
-                "audio_bitrate": "96k",
-                "connect_timeout": 5,
-                "chunk_size_mib": 4,
-            },
-            extra_patches={"yt_hop.downloader.probe_audio_bitrate": 256.0},
-        )
-        self.assertEqual(res, downloader.TrackResult("Artist", "Album", True))
-        self.assertEqual(mocks["fetch"].call_args.kwargs["output_format"], "m4a")
-        self.assertEqual(mocks["download"].call_args.kwargs["chunk_size"], 4 << 20)
-        self.assertEqual(mocks["download"].call_args.kwargs["connect_timeout"], 5)
-        mocks["yt_hop.downloader.probe_audio_bitrate"].assert_called_once()
-        cmd = mocks["ffmpeg"].call_args.args[0]
-        self.assertEqual(_flag_val(cmd, "-c:a"), "aac")
-        self.assertEqual(_flag_val(cmd, "-b:a"), "96k")
-        self.assertTrue(cmd[-1].endswith(os.path.join("Artist", "Song.m4a")))
-        self.assertIn("re-encoding to AAC 96k", out)
+        with tempfile.TemporaryDirectory() as out_dir:
+            res, out, _, mocks = _run_download_track(
+                _track_info(),
+                config_kwargs={
+                    "output_format": "m4a",
+                    "audio_bitrate": "96k",
+                    "connect_timeout": 5,
+                    "chunk_size_mib": 4,
+                },
+                extra_patches={"yt_hop.downloader.probe_audio_bitrate": 256.0},
+                output_dir=out_dir,
+            )
+            self.assertEqual(res, downloader.TrackResult("Artist", "Album", True))
+            self.assertEqual(mocks["fetch"].call_args.kwargs["output_format"], "m4a")
+            self.assertEqual(mocks["download"].call_args.kwargs["chunk_size"], 4 << 20)
+            self.assertEqual(mocks["download"].call_args.kwargs["connect_timeout"], 5)
+            mocks["yt_hop.downloader.probe_audio_bitrate"].assert_called_once()
+            cmd = mocks["ffmpeg"].call_args.args[0]
+            self.assertEqual(_flag_val(cmd, "-c:a"), "aac")
+            self.assertEqual(_flag_val(cmd, "-b:a"), "96k")
+            artist_dir = os.path.join(out_dir, "Artist")
+            final_file = os.path.join(artist_dir, "Song.m4a")
+            self.assertEqual(os.path.dirname(os.path.dirname(cmd[-1])), artist_dir)
+            self.assertTrue(cmd[-1].endswith(".m4a"))
+            self.assertNotEqual(cmd[-1], final_file)
+            self.assertEqual(os.listdir(artist_dir), ["Song.m4a"])
+            self.assertIn(f"Saved: {final_file}", out)
+            self.assertIn("re-encoding to AAC 96k", out)
 
     def test_download_track_saves_mp3_extension_with_config(self) -> None:
-        res, _, _, mocks = _run_download_track(
-            _track_info(acodec="opus", abr=150.0),
-            config_kwargs={"output_format": "mp3", "audio_bitrate": "320k"},
-        )
-        self.assertTrue(res.succeeded)
-        cmd = mocks["ffmpeg"].call_args.args[0]
-        self.assertEqual(_flag_val(cmd, "-c:a"), "libmp3lame")
-        self.assertEqual(_flag_val(cmd, "-b:a"), "320k")
-        self.assertTrue(cmd[-1].endswith(os.path.join("Artist", "Song.mp3")))
+        with tempfile.TemporaryDirectory() as out_dir:
+            res, out, _, mocks = _run_download_track(
+                _track_info(acodec="opus", abr=150.0),
+                config_kwargs={"output_format": "mp3", "audio_bitrate": "320k"},
+                output_dir=out_dir,
+            )
+            self.assertTrue(res.succeeded)
+            cmd = mocks["ffmpeg"].call_args.args[0]
+            self.assertEqual(_flag_val(cmd, "-c:a"), "libmp3lame")
+            self.assertEqual(_flag_val(cmd, "-b:a"), "320k")
+            artist_dir = os.path.join(out_dir, "Artist")
+            final_file = os.path.join(artist_dir, "Song.mp3")
+            self.assertEqual(os.path.dirname(os.path.dirname(cmd[-1])), artist_dir)
+            self.assertTrue(cmd[-1].endswith(".mp3"))
+            self.assertNotEqual(cmd[-1], final_file)
+            self.assertEqual(os.listdir(artist_dir), ["Song.mp3"])
+            self.assertIn(f"Saved: {final_file}", out)
 
 
 if __name__ == "__main__":
