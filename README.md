@@ -106,7 +106,7 @@ yt-hop -f mp3 -b 320k "https://www.youtube.com/watch?v=VIDEO_ID"
 yt-hop -f opus "https://www.youtube.com/watch?v=VIDEO_ID"
 yt-hop -f m4a -b 96k "https://www.youtube.com/watch?v=VIDEO_ID"
 
-# Read YouTube cookies from Firefox (e.g. age-restricted tracks or 256k YouTube Music Premium)
+# Read browser cookies for authenticated YouTube sessions
 yt-hop --cookies-from-browser firefox "https://music.youtube.com/playlist?list=PLAYLIST_ID"
 
 # Use an alternate configuration file for this run
@@ -224,6 +224,10 @@ python3 -m unittest discover -s tests -v
 ## Contributing
 
 Bug reports and feature ideas are welcome via [GitHub Issues](https://github.com/Timpolik/yt-hop/issues). External pull requests are not currently accepted, as `yt-hop` is maintained as a personal project.
+
+## Disclaimer
+
+`yt-hop` is intended strictly for personal, noncommercial, and lawful use — such as downloading content you own, have permission to download, or that is in the public domain or freely licensed. `yt-hop` does not circumvent DRM or access controls. Users are solely responsible for complying with applicable copyright laws and platform Terms of Service.
 
 ## License
 
