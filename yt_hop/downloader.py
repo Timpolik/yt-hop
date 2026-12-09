@@ -23,6 +23,7 @@ from yt_hop.audio import (
     format_audio_status,
     probe_audio_bitrate,
     probe_audio_channels,
+    run_ffmpeg_atomic,
     stream_matches_format,
 )
 from yt_hop.config import (
@@ -429,21 +430,28 @@ def download_track(
             return TrackResult(sticky_artist, sticky_album, False)
         out_file = os.path.join(target_dir, f"{file_title}.{config.output_format}")
 
-        cmd = build_ffmpeg_cmd(
-            tmp_audio,
-            out_file,
-            copy_stream=decision.copy_stream,
-            title=meta.title,
-            artist=meta.artist,
-            album=meta.album,
-            output_format=config.output_format,
-            bitrate=decision.target_bitrate or None,
-        )
-
         try:
-            subprocess.run(cmd, check=True)
+            run_ffmpeg_atomic(
+                out_file,
+                lambda staged_dest: build_ffmpeg_cmd(
+                    tmp_audio,
+                    staged_dest,
+                    copy_stream=decision.copy_stream,
+                    title=meta.title,
+                    artist=meta.artist,
+                    album=meta.album,
+                    output_format=config.output_format,
+                    bitrate=decision.target_bitrate or None,
+                ),
+            )
         except subprocess.CalledProcessError:
             print(f"ERROR: ffmpeg failed for {video_url}", file=sys.stderr)
+            return TrackResult(sticky_artist, sticky_album, False)
+        except OSError as exc:
+            print(
+                f"ERROR: Failed to write output file {out_file}: {exc}",
+                file=sys.stderr,
+            )
             return TrackResult(sticky_artist, sticky_album, False)
         print(f"Saved: {out_file}")
         return TrackResult(meta.artist, meta.album, True)
