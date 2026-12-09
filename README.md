@@ -12,7 +12,7 @@ A lightweight command-line YouTube and YouTube Music audio downloader with autom
 
 - **Automatic CDN failover:** Parses `mn` and `fvip` from the stream URL to try alternate `googlevideo.com` nodes when the primary host fails to connect.
 - **Full-speed chunked downloads:** Forwards `yt-dlp`'s `http_headers` and fetches streams in configurable HTTP `Range` chunks (default: `10 MiB`), validating HTTP status, `Content-Range` spans, and total byte length across chunks so truncated or malformed responses cleanly fail over to backup CDN hosts while avoiding YouTube's single-GET DASH throttling.
-- **Fast extraction with fallback:** Queries YouTube's JS-less `visionos` client first to avoid JS challenge overhead, automatically falling back to default clients (`--js-runtimes <deno|node> --remote-components ejs:github`) for restricted or made-for-kids tracks.
+- **Fast extraction with fallback:** Queries YouTube's JS-less `visionos` client first to avoid JS challenge overhead, automatically falling back to default clients (`--js-runtimes <deno|node> --remote-components ejs:github`) for tracks unsupported by `visionos`.
 - **Upfront dependency checks:** Probes required external tools (`yt-dlp`, `curl`, `ffmpeg`, and `deno` or `node`) before making network requests and reports any missing tools clearly.
 - **Single tracks and playlists:** Accepts both individual video URLs and `/playlist` URLs (YouTube and YouTube Music), skipping unavailable tracks instead of aborting the batch.
 - **Interactive metadata tagging:** Pre-fills title, artist (stripping `" - Topic"` suffixes), and album from YouTube metadata, with `readline` line editing and sticky artist/album defaults across playlist tracks.
