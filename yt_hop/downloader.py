@@ -420,6 +420,7 @@ def download_track(
         folder_artist = sanitize(meta.artist, "Unknown Artist")
         file_title = sanitize(meta.title, "Unknown Title")
         target_dir = os.path.join(base_dir, folder_artist)
+        target_existed = os.path.lexists(target_dir)
         try:
             os.makedirs(target_dir, exist_ok=True)
         except OSError as exc:
@@ -431,19 +432,25 @@ def download_track(
         out_file = os.path.join(target_dir, f"{file_title}.{config.output_format}")
 
         try:
-            run_ffmpeg_atomic(
-                out_file,
-                lambda staged_dest: build_ffmpeg_cmd(
-                    tmp_audio,
-                    staged_dest,
-                    copy_stream=decision.copy_stream,
-                    title=meta.title,
-                    artist=meta.artist,
-                    album=meta.album,
-                    output_format=config.output_format,
-                    bitrate=decision.target_bitrate or None,
-                ),
-            )
+            try:
+                run_ffmpeg_atomic(
+                    out_file,
+                    lambda staged_dest: build_ffmpeg_cmd(
+                        tmp_audio,
+                        staged_dest,
+                        copy_stream=decision.copy_stream,
+                        title=meta.title,
+                        artist=meta.artist,
+                        album=meta.album,
+                        output_format=config.output_format,
+                        bitrate=decision.target_bitrate or None,
+                    ),
+                )
+            except BaseException:
+                if not target_existed:
+                    with contextlib.suppress(OSError):
+                        os.rmdir(target_dir)
+                raise
         except subprocess.CalledProcessError:
             print(f"ERROR: ffmpeg failed for {video_url}", file=sys.stderr)
             return TrackResult(sticky_artist, sticky_album, False)

@@ -521,6 +521,31 @@ class DownloadTrackTests(unittest.TestCase):
             self.assertIn("Failed to write output file", err)
             self.assertEqual(os.listdir(artist_dir), [])
 
+    def test_ffmpeg_failure_or_interrupt_removes_newly_created_empty_artist_dir(self) -> None:
+        cases = (
+            ("called_process_error", subprocess.CalledProcessError(1, "ffmpeg"), None, False),
+            ("replace_oserror", None, {"yt_hop.audio.os.replace": PermissionError("denied")}, False),
+            ("keyboard_interrupt", KeyboardInterrupt(), None, True),
+        )
+        for name, ff_effect, extra, expect_raise in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as out_dir:
+                if expect_raise:
+                    with self.assertRaises(KeyboardInterrupt):
+                        _run_download_track(
+                            _track_info(),
+                            ffmpeg_side_effect=ff_effect,
+                            output_dir=out_dir,
+                        )
+                else:
+                    result, _, _, _ = _run_download_track(
+                        _track_info(),
+                        ffmpeg_side_effect=ff_effect,
+                        extra_patches=extra,
+                        output_dir=out_dir,
+                    )
+                    self.assertFalse(result.succeeded)
+                self.assertEqual(os.listdir(out_dir), [])
+
     def test_output_dir_makedirs_error_skips_track_cleanly(self) -> None:
         result, _, err, _ = _run_download_track(
             _track_info(),
