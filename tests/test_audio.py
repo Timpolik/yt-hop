@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import json
 import os
 import stat
@@ -309,8 +310,9 @@ class AtomicFfmpegWriteTests(unittest.TestCase):
                 self.assertEqual(f.read(), b"ORIGINAL")
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            dest_dir_collision = os.path.join(tmpdir, "Song.m4a")
-            os.mkdir(dest_dir_collision)
+            dest = os.path.join(tmpdir, "Song.m4a")
+            with open(dest, "wb") as f:
+                f.write(b"ORIGINAL")
 
             def fake_ffmpeg(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[bytes]:
                 with open(cmd[-1], "wb") as f:
@@ -319,12 +321,37 @@ class AtomicFfmpegWriteTests(unittest.TestCase):
 
             with (
                 patch("yt_hop.audio.subprocess.run", side_effect=fake_ffmpeg),
-                self.assertRaises(OSError),
+                patch("yt_hop.audio.os.replace", side_effect=PermissionError("denied")),
+                self.assertRaises(PermissionError),
             ):
-                audio.run_ffmpeg_atomic(dest_dir_collision, lambda staged: ["ffmpeg", staged])
+                audio.run_ffmpeg_atomic(dest, lambda staged: ["ffmpeg", staged])
 
             self.assertEqual(os.listdir(tmpdir), ["Song.m4a"])
+            with open(dest, "rb") as f:
+                self.assertEqual(f.read(), b"ORIGINAL")
+
+    def test_run_ffmpeg_atomic_fails_fast_on_directory_or_unusable_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dest_dir_collision = os.path.join(tmpdir, "Song.m4a")
+            os.mkdir(dest_dir_collision)
+            with (
+                patch("yt_hop.audio.subprocess.run") as mock_run,
+                self.assertRaises(IsADirectoryError),
+            ):
+                audio.run_ffmpeg_atomic(dest_dir_collision, lambda staged: ["ffmpeg", staged])
+            mock_run.assert_not_called()
+            self.assertEqual(os.listdir(tmpdir), ["Song.m4a"])
             self.assertTrue(os.path.isdir(dest_dir_collision))
+
+            long_dest = os.path.join(tmpdir, "a" * 300 + ".m4a")
+            with (
+                patch("yt_hop.audio.subprocess.run") as mock_run,
+                self.assertRaises(OSError) as ctx,
+            ):
+                audio.run_ffmpeg_atomic(long_dest, lambda staged: ["ffmpeg", staged])
+            self.assertEqual(ctx.exception.errno, errno.ENAMETOOLONG)
+            mock_run.assert_not_called()
+            self.assertEqual(os.listdir(tmpdir), ["Song.m4a"])
 
 
 if __name__ == "__main__":

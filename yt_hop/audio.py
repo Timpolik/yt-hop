@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import json
 import math
 import os
@@ -309,10 +310,13 @@ def run_ffmpeg_atomic(
     existing_mode: int | None = None
     try:
         st = os.lstat(dest_path)
-    except OSError:
+    except FileNotFoundError:
         st = None
-    if st is not None and stat.S_ISREG(st.st_mode):
-        existing_mode = stat.S_IMODE(st.st_mode)
+    if st is not None:
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(errno.EISDIR, "Is a directory", dest_path)
+        if stat.S_ISREG(st.st_mode):
+            existing_mode = stat.S_IMODE(st.st_mode)
 
     with tempfile.TemporaryDirectory(dir=dest_dir, prefix=".yt-hop-") as stage_dir:
         tmp_dest = os.path.join(stage_dir, f"output{ext}")
