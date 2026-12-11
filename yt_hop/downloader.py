@@ -42,6 +42,8 @@ _FORMAT_SELECTORS: dict[str, str] = {
     "opus": "ba[acodec=opus][protocol=https]/ba[protocol=https]",
     "mp3": "ba[protocol=https]",
 }
+_INVALID_FILENAME_RE = re.compile(r'[\\/:*?"<>|]')
+_TRIMMED_FILENAME_RE = re.compile(r"\A[\s.]*+(.*[^\s.])", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -59,8 +61,9 @@ class TrackResult:
 
 
 def sanitize(name: str, fallback: str) -> str:
-    cleaned = re.sub(r'[\\/:*?"<>|]', "_", name).strip().strip(".")
-    return cleaned or fallback
+    cleaned = _INVALID_FILENAME_RE.sub("_", name)
+    match = _TRIMMED_FILENAME_RE.match(cleaned)
+    return match.group(1) if match else fallback
 
 
 def prompt_field(label: str, default: str) -> str:
