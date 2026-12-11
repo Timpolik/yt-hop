@@ -77,6 +77,28 @@ class DownloaderHelperTests(unittest.TestCase):
         self.assertEqual(downloader.sanitize("...", "Fallback"), "Fallback")
         self.assertEqual(downloader.sanitize("   ", "Fallback"), "Fallback")
 
+    def test_sanitize_strips_leading_and_trailing_dots_and_whitespace(self) -> None:
+        cases = (
+            ("dots_and_space_fallback", ". .", "Fallback"),
+            ("alternating_dots_and_spaces_fallback", " . . . ", "Fallback"),
+            ("tabs_and_newlines_with_dots_fallback", "\t. .\n", "Fallback"),
+            ("unicode_whitespace_with_dots_fallback", ".\u00a0.\u3000.", "Fallback"),
+            ("dots_enclosing_spaces_around_text", "... Track ...", "Track"),
+            ("mixed_tabs_spaces_dots_around_text", "  \t.. Track ..\t  ", "Track"),
+            ("unicode_whitespace_and_dots_around_text", ".\u00a0. Track .\u3000.", "Track"),
+            ("trailing_dot_and_newline", "Track.\n", "Track"),
+            ("surrounding_newlines_and_dots", "\n...Track...\r\n", "Track"),
+            ("preserves_internal_dots_and_spaces", "Mr. Blue Sky", "Mr. Blue Sky"),
+            ("trims_edges_but_keeps_internal_dots", "... Mr. Blue Sky ...", "Mr. Blue Sky"),
+            ("preserves_spaced_internal_dot", "A . B", "A . B"),
+            ("preserves_internal_newline", "Line1\nLine2", "Line1\nLine2"),
+            ("replaces_invalid_chars_before_trimming", " . / . ", "_"),
+            ("invalid_char_inside_dots", "..|..", "_"),
+        )
+        for label, raw, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(downloader.sanitize(raw, "Fallback"), expected)
+
     def test_prompt_field_keeps_default_clears_on_dash_and_accepts_input(self) -> None:
         for typed, expected in (("", "Default"), ("-", ""), ("Custom", "Custom")):
             with self.subTest(typed=typed), patch("builtins.input", return_value=typed):
@@ -655,6 +677,24 @@ class DownloadTrackTests(unittest.TestCase):
             self.assertNotEqual(cmd[-1], final_file)
             self.assertEqual(os.listdir(artist_dir), ["Song.mp3"])
             self.assertIn(f"Saved: {final_file}", out)
+
+    def test_download_track_sanitizes_dot_enclosed_whitespace_paths(self) -> None:
+        cases = (
+            ("artist_fallback_and_trimmed_title", ". .", "... Track ...", "Unknown Artist", "Track.m4a"),
+            ("trimmed_artist_and_title_fallback", " ... Mr. Blue Sky ... ", "\t. .\n", "Mr. Blue Sky", "Unknown Title.m4a"),
+        )
+        for label, artist, title, expected_dir, expected_file in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as out_dir:
+                res, out, _, _ = _run_download_track(
+                    _track_info(),
+                    inputs=(title, artist, ""),
+                    output_dir=out_dir,
+                )
+                self.assertTrue(res.succeeded)
+                self.assertEqual(os.listdir(out_dir), [expected_dir])
+                artist_dir = os.path.join(out_dir, expected_dir)
+                self.assertEqual(os.listdir(artist_dir), [expected_file])
+                self.assertIn(f"Saved: {os.path.join(artist_dir, expected_file)}", out)
 
 
 if __name__ == "__main__":

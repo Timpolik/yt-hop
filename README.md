@@ -119,6 +119,7 @@ After each track downloads, you will be prompted for **Song title**, **Artist**,
 - Press **Enter** to keep the `[default]` value.
 - Enter **`-`** to clear the field.
 - On playlists, the **Artist** and **Album** you enter carry over as defaults for the next track.
+- Derived folder and file names (`<Artist>/<Title>.<ext>`) replace invalid path characters (`\ / : * ? " < > |`) with `_`, strip leading and trailing dots and whitespace (keeping internal dots and spaces), and fall back to `Unknown Artist` / `Unknown Title` if nothing remains. Embedded audio metadata tags keep the original values you entered.
 - Press **`Ctrl+C`** (or **`Ctrl+D`**) at any time to cancel cleanly (exits with status code `130`).
 
 ## Configuration
