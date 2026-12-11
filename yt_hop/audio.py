@@ -28,6 +28,7 @@ OPUS_MAX_KBPS_PER_CHANNEL = 256
 _OPUS_MAX_CHANNELS = 8
 _UNSET: Any = object()
 
+_FFMPEG_LINE_SPLIT_RE = re.compile(r"\r?\n")
 _FFMPEG_STREAM_RE = re.compile(
     r"^\s*Stream #\d+:\d+(?:\[[^\]]*\])?(?:\([^)]*\))?(?:,[^:\r\n]*)?:\s*(Video|Audio):\s*(.+)$"
 )
@@ -38,23 +39,30 @@ _FFMPEG_BITRATE_RE = re.compile(r"\b(\d+)\s*kb/s\b")
 _FFMPEG_CHANNEL_LAYOUTS: dict[str, int] = {
     "mono": 1,
     "stereo": 2,
+    "binaural": 2,
     "downmix": 2,
     "2.1": 3,
     "3.0": 3,
+    "3.1": 4,
     "4.0": 4,
     "quad": 4,
+    "4.1": 5,
     "5.0": 5,
     "5.1": 6,
     "6.0": 6,
+    "hexagonal": 6,
     "6.1": 7,
     "7.0": 7,
     "7.1": 8,
     "octagonal": 8,
+    "cube": 8,
     "hexadecagonal": 16,
+    "22.2": 24,
 }
 _FFMPEG_TRAILING_PARENS_RE = re.compile(r"(?:\s*\([^)]*\))+$")
 _FFMPEG_CHANNELS_COUNT_RE = re.compile(r"(\d+)\s*channels?")
 _FFMPEG_IMMERSIVE_LAYOUT_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_FFMPEG_AMBISONIC_LAYOUT_RE = re.compile(r"ambisonic\s+(\d+)(?:\+(.+))?")
 
 
 @dataclass(frozen=True)
@@ -152,20 +160,34 @@ def _run_ffmpeg_stderr(safe_path: str) -> str:
         return ""
 
 
+def _parse_ffmpeg_channel_token(token: str) -> int | None:
+    if token in _FFMPEG_CHANNEL_LAYOUTS:
+        return _FFMPEG_CHANNEL_LAYOUTS[token]
+    if ch_match := _FFMPEG_CHANNELS_COUNT_RE.fullmatch(token):
+        if (channels := int(ch_match.group(1))) >= 1:
+            return channels
+    if imm_match := _FFMPEG_IMMERSIVE_LAYOUT_RE.fullmatch(token):
+        channels = sum(int(group) for group in imm_match.groups())
+        if channels >= 1:
+            return channels
+    return None
+
+
 def _parse_ffmpeg_audio_channels(details: str) -> int | None:
     parts = details.split(",")
     fields = parts[1:] if len(parts) > 1 else parts
     for raw_part in fields:
         token = _FFMPEG_TRAILING_PARENS_RE.sub("", raw_part.strip().lower())
-        if token in _FFMPEG_CHANNEL_LAYOUTS:
-            return _FFMPEG_CHANNEL_LAYOUTS[token]
-        if ch_match := _FFMPEG_CHANNELS_COUNT_RE.fullmatch(token):
-            if (channels := int(ch_match.group(1))) >= 1:
-                return channels
-        if imm_match := _FFMPEG_IMMERSIVE_LAYOUT_RE.fullmatch(token):
-            channels = sum(int(group) for group in imm_match.groups())
-            if channels >= 1:
-                return channels
+        if (channels := _parse_ffmpeg_channel_token(token)) is not None:
+            return channels
+        if ambi_match := _FFMPEG_AMBISONIC_LAYOUT_RE.fullmatch(token):
+            order = int(ambi_match.group(1))
+            base = (order + 1) ** 2
+            extra_token = ambi_match.group(2)
+            if extra_token is None:
+                return base
+            if (extra := _parse_ffmpeg_channel_token(extra_token.strip())) is not None:
+                return base + extra
     return None
 
 
@@ -175,8 +197,19 @@ def _parse_ffmpeg_probe(stderr: str) -> _FfmpegProbeInfo:
     container_bitrate_kbps: float | None = None
     audio_channels: int | None = None
     first_audio_seen = False
+    metadata_indent: int | None = None
 
-    for line in stderr.splitlines():
+    for line in _FFMPEG_LINE_SPLIT_RE.split(stderr):
+        stripped = line.lstrip(" ")
+        indent = len(line) - len(stripped)
+        if metadata_indent is not None:
+            if not stripped or indent > metadata_indent:
+                continue
+            metadata_indent = None
+        if stripped.rstrip() == "Metadata:":
+            metadata_indent = indent
+            continue
+
         if stream_match := _FFMPEG_STREAM_RE.match(line):
             kind, details = stream_match.group(1), stream_match.group(2)
             if kind == "Video":
