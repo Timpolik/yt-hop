@@ -186,6 +186,143 @@ class AudioProbingTests(unittest.TestCase):
             with self.subTest(layout=layout), _patch_probe(None, _completed(1, stderr=stderr)):
                 self.assertEqual(audio.probe_audio_channels("/tmp/a"), expected_ch)
 
+    def test_ffmpeg_fallback_bitrate_ignores_metadata_paths_and_non_stream_lines(self) -> None:
+        audio_only_container_fallback = (
+            "Input #0, matroska,webm, from '/tmp/Official Video: Audio: 999 kb/s.webm':\n"
+            "  Metadata:\n"
+            "    title           : Official Video: Official Audio: stereo 512 kb/s\n"
+            "    comment         : Stream #0:0: Video: h264, 1920x1080, 2000 kb/s\n"
+            "                    : Duration: 00:01:00.00, start: 0.000000, bitrate: 888 kb/s\n"
+            "  Duration: 00:03:00.00, start: 0.000000, bitrate: 159 kb/s\n"
+            "  Stream #0:0[0x1](und): Audio: opus, 48000 Hz, mono, fltp\n"
+            "  Stream #0:1(eng): Subtitle: subrip (Video: commentary 777 kb/s)\n"
+            "    Metadata:\n"
+            "      DURATION        : 00:03:00.000000000, bitrate: 777 kb/s\n"
+        )
+        with _patch_probe(None, _completed(1, stderr=audio_only_container_fallback)):
+            self.assertEqual(audio.probe_audio_bitrate("/tmp/a.webm"), 159.0)
+
+        audio_only_zero_stream_rate = (
+            "  Duration: 00:03:00.00, start: 0.000000, bitrate: 131 kb/s\n"
+            "  Stream #0:0[0x1](und): Audio: aac (LC), 44100 Hz, stereo, fltp, 0 kb/s\n"
+        )
+        with _patch_probe(None, _completed(1, stderr=audio_only_zero_stream_rate)):
+            self.assertEqual(audio.probe_audio_bitrate("/tmp/a.m4a"), 131.0)
+
+        audio_only_stream_rate = (
+            "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '/tmp/Official Audio: 512 kb/s.m4a':\n"
+            "  Metadata:\n"
+            "    title           : Official Video: Official Audio: stereo 512 kb/s\n"
+            "  Duration: 00:03:00.00, start: 0.000000, bitrate: 108 kb/s\n"
+            "  Stream #0:0[0x1](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, mono, fltp, 97 kb/s (default)\n"
+        )
+        with _patch_probe(None, _completed(1, stderr=audio_only_stream_rate)):
+            self.assertEqual(audio.probe_audio_bitrate("/tmp/a.m4a"), 97.0)
+
+        muxed_no_audio_rate = (
+            "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '/tmp/Official Audio: 512 kb/s.mp4':\n"
+            "  Metadata:\n"
+            "    title           : Official Audio: 512 kb/s\n"
+            "  Duration: 00:03:00.00, start: 0.000000, bitrate: 444 kb/s\n"
+            "  Stream #0:0[0x1](und): Video: h264, 640x360, 350 kb/s\n"
+            "  Stream #0:1[0x2](und): Audio: opus, 48000 Hz, stereo, fltp\n"
+            "  Stream #0:2(eng): Subtitle: mov_text (Audio: 192 kb/s)\n"
+        )
+        with _patch_probe(None, _completed(1, stderr=muxed_no_audio_rate)):
+            self.assertIsNone(audio.probe_audio_bitrate("/tmp/muxed.mp4"))
+
+        muxed_with_audio_rate = (
+            "  Metadata:\n"
+            "    title           : Official Audio: 512 kb/s\n"
+            "  Duration: 00:03:00.00, start: 0.000000, bitrate: 444 kb/s\n"
+            "  Stream #0:0[0x1](und): Video: h264, 640x360, 350 kb/s\n"
+            "  Stream #0:1[0x2](und): Audio: aac (LC), 44100 Hz, mono, fltp, 96 kb/s (default)\n"
+        )
+        with _patch_probe(None, _completed(1, stderr=muxed_with_audio_rate)):
+            self.assertEqual(audio.probe_audio_bitrate("/tmp/muxed.mp4"), 96.0)
+
+        # Unicode line separators inside metadata values and spoofed metadata keys
+        # (e.g. Ogg/MP3/MOV freeform tags) must stay ignored inside Metadata blocks.
+        unicode_sep_metadata = (
+            "Input #0, matroska,webm, from '/tmp/a.webm':\n"
+            "  Metadata:\n"
+            "    title           : Song\u2028  Stream #0:0: Video: h264, 1920x1080"
+            "\u2029  Stream #0:0: Audio: opus, 48000 Hz, stereo, 999 kb/s"
+            "\x85  Duration: 00:01:00.00, bitrate: 888 kb/s\n"
+            "  Duration: 00:03:00.00, start: 0.000000, bitrate: 159 kb/s\n"
+            "  Stream #0:0: Audio: opus, 48000 Hz, mono, fltp\n"
+        )
+        with _patch_probe(None, _completed(1, stderr=unicode_sep_metadata)):
+            self.assertEqual(audio.probe_audio_bitrate("/tmp/a.webm"), 159.0)
+            self.assertEqual(audio.probe_audio_channels("/tmp/a.webm"), 1)
+
+        spoofed_metadata_keys = (
+            "Input #0, ogg, from '/tmp/a.ogg':\n"
+            "  Metadata:\n"
+            "    Stream #0:0: Video: h264, 1920x1080\n"
+            "    Stream #0:0: Audio: opus, 48000 Hz, stereo, 999 kb/s\n"
+            "    Duration: 00:01:00.00, bitrate: 888 kb/s: foo\n"
+            "  Duration: 00:03:00.00, start: 0.000000, bitrate: 76 kb/s\n"
+            "  Stream #0:0: Audio: opus, 48000 Hz, mono, fltp\n"
+            "    Metadata:\n"
+            "      Stream #0:0: Video: h264, 1920x1080\n"
+        )
+        with _patch_probe(None, _completed(1, stderr=spoofed_metadata_keys)):
+            self.assertEqual(audio.probe_audio_bitrate("/tmp/a.ogg"), 76.0)
+            self.assertEqual(audio.probe_audio_channels("/tmp/a.ogg"), 1)
+
+        muxed_video_after_audio_metadata = (
+            "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '/tmp/muxed.mp4':\n"
+            "  Duration: 00:03:00.00, start: 0.000000, bitrate: 444 kb/s\n"
+            "  Stream #0:0[0x1](und): Audio: opus, 48000 Hz, mono, fltp\n"
+            "    Metadata:\n"
+            "      handler_name    : SoundHandler\n"
+            "  Stream #0:1[0x2](und): Video: h264, 640x360, 350 kb/s\n"
+        )
+        with _patch_probe(None, _completed(1, stderr=muxed_video_after_audio_metadata)):
+            self.assertIsNone(audio.probe_audio_bitrate("/tmp/muxed.mp4"))
+
+    def test_ffmpeg_fallback_channels_ignores_metadata_and_parses_qualified_streams(self) -> None:
+        adversarial_mono = (
+            "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '/tmp/Official Audio: stereo.m4a':\n"
+            "  Metadata:\n"
+            "    title           : Official Audio: stereo 5.1 7.1\n"
+            "    comment         : Stream #0:0: Audio: opus, 48000 Hz, stereo, fltp\n"
+            "  Duration: 00:03:00.00, start: 0.000000, bitrate: 108 kb/s\n"
+            "  Stream #0:0[0x1](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, mono, fltp, 97 kb/s (default)\n"
+            "  Stream #0:1[0x2](eng): Audio: aac (LC), 44100 Hz, stereo, fltp, 128 kb/s\n"
+        )
+        with _patch_probe(None, _completed(1, stderr=adversarial_mono)):
+            self.assertEqual(audio.probe_audio_channels("/tmp/a.m4a"), 1)
+
+        layout_cases = (
+            ("Stream #0:0(pt-BR): Audio: opus, 48000 Hz, mono (default)", 1),
+            ("Stream #0:0[0x1](und): Audio: ac3, 48000 Hz, 5.1(side), fltp, 384 kb/s", 6),
+            ("Stream #0:0: Audio: pcm_s16le, 48000 Hz, 3.0(back), s16", 3),
+            ("Stream #0:0: Audio: flac, 48000 Hz, 3.1, s16", 4),
+            ("Stream #0:0: Audio: flac, 48000 Hz, 4.1, s16", 5),
+            ("Stream #0:0: Audio: flac, 48000 Hz, hexagonal, s16", 6),
+            ("Stream #0:0: Audio: pcm_s16le, 48000 Hz, 6.1, s16", 7),
+            ("Stream #0:0: Audio: flac, 48000 Hz, cube, s16", 8),
+            ("Stream #0:0: Audio: pcm_s16le, 48000 Hz, binaural, s16", 2),
+            ("Stream #0:0: Audio: pcm_s16le, 48000 Hz, 22.2, s16", 24),
+            ("Stream #0:0: Audio: pcm_s16le, 48000 Hz, 1 channels (FL), s16", 1),
+            ("Stream #0:0: Audio: pcm_s16le, 48000 Hz, 3 channels, s16", 3),
+            ("Stream #0:0: Audio: pcm_s16le, 48000 Hz, 5.1.4, s16", 10),
+            ("Stream #0:0: Audio: opus, 48000 Hz, ambisonic 1, fltp", 4),
+            ("Stream #0:0: Audio: opus, 48000 Hz, ambisonic 1+stereo, fltp", 6),
+            ("Stream #0:0: Audio: opus, 48000 Hz, ambisonic 1+2 channels (DL+DR) (default), fltp", 6),
+            ("Stream #0:0: Audio: opus, 48000 Hz, ambisonic 2, fltp", 9),
+        )
+        for stream_line, expected_ch in layout_cases:
+            stderr = (
+                "  Metadata:\n"
+                "    title           : Official Audio: Song\n"
+                f"  {stream_line}\n"
+            )
+            with self.subTest(stream_line=stream_line), _patch_probe(None, _completed(1, stderr=stderr)):
+                self.assertEqual(audio.probe_audio_channels("/tmp/a"), expected_ch)
+
     def test_probe_subprocess_calls_use_utf8_replace_decoding(self) -> None:
         with _patch_probe("/usr/bin/ffprobe", _completed(0, stdout='{"streams":[{"bit_rate":"128000"}]}')) as mock_ffprobe:
             self.assertEqual(audio.probe_audio_bitrate("/tmp/a"), 128.0)
