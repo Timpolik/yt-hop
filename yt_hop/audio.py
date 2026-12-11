@@ -28,6 +28,42 @@ OPUS_MAX_KBPS_PER_CHANNEL = 256
 _OPUS_MAX_CHANNELS = 8
 _UNSET: Any = object()
 
+_FFMPEG_STREAM_RE = re.compile(
+    r"^\s*Stream #\d+:\d+(?:\[[^\]]*\])?(?:\([^)]*\))?(?:,[^:\r\n]*)?:\s*(Video|Audio):\s*(.+)$"
+)
+_FFMPEG_DURATION_RE = re.compile(
+    r"^\s*Duration:[^\r\n]*,\s*bitrate:\s*(\d+)\s*kb/s\b"
+)
+_FFMPEG_BITRATE_RE = re.compile(r"\b(\d+)\s*kb/s\b")
+_FFMPEG_CHANNEL_LAYOUTS: dict[str, int] = {
+    "mono": 1,
+    "stereo": 2,
+    "downmix": 2,
+    "2.1": 3,
+    "3.0": 3,
+    "4.0": 4,
+    "quad": 4,
+    "5.0": 5,
+    "5.1": 6,
+    "6.0": 6,
+    "6.1": 7,
+    "7.0": 7,
+    "7.1": 8,
+    "octagonal": 8,
+    "hexadecagonal": 16,
+}
+_FFMPEG_TRAILING_PARENS_RE = re.compile(r"(?:\s*\([^)]*\))+$")
+_FFMPEG_CHANNELS_COUNT_RE = re.compile(r"(\d+)\s*channels?")
+_FFMPEG_IMMERSIVE_LAYOUT_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+@dataclass(frozen=True)
+class _FfmpegProbeInfo:
+    has_video: bool = False
+    audio_bitrate_kbps: float | None = None
+    container_bitrate_kbps: float | None = None
+    audio_channels: int | None = None
+
 
 @dataclass(frozen=True)
 class EncodingDecision:
@@ -116,6 +152,55 @@ def _run_ffmpeg_stderr(safe_path: str) -> str:
         return ""
 
 
+def _parse_ffmpeg_audio_channels(details: str) -> int | None:
+    parts = details.split(",")
+    fields = parts[1:] if len(parts) > 1 else parts
+    for raw_part in fields:
+        token = _FFMPEG_TRAILING_PARENS_RE.sub("", raw_part.strip().lower())
+        if token in _FFMPEG_CHANNEL_LAYOUTS:
+            return _FFMPEG_CHANNEL_LAYOUTS[token]
+        if ch_match := _FFMPEG_CHANNELS_COUNT_RE.fullmatch(token):
+            if (channels := int(ch_match.group(1))) >= 1:
+                return channels
+        if imm_match := _FFMPEG_IMMERSIVE_LAYOUT_RE.fullmatch(token):
+            channels = sum(int(group) for group in imm_match.groups())
+            if channels >= 1:
+                return channels
+    return None
+
+
+def _parse_ffmpeg_probe(stderr: str) -> _FfmpegProbeInfo:
+    has_video = False
+    audio_bitrate_kbps: float | None = None
+    container_bitrate_kbps: float | None = None
+    audio_channels: int | None = None
+    first_audio_seen = False
+
+    for line in stderr.splitlines():
+        if stream_match := _FFMPEG_STREAM_RE.match(line):
+            kind, details = stream_match.group(1), stream_match.group(2)
+            if kind == "Video":
+                has_video = True
+            elif not first_audio_seen:
+                first_audio_seen = True
+                if br_match := _FFMPEG_BITRATE_RE.search(details):
+                    if (kbps := float(br_match.group(1))) > 0:
+                        audio_bitrate_kbps = kbps
+                audio_channels = _parse_ffmpeg_audio_channels(details)
+        elif container_bitrate_kbps is None and (
+            dur_match := _FFMPEG_DURATION_RE.match(line)
+        ):
+            if (kbps := float(dur_match.group(1))) > 0:
+                container_bitrate_kbps = kbps
+
+    return _FfmpegProbeInfo(
+        has_video=has_video,
+        audio_bitrate_kbps=audio_bitrate_kbps,
+        container_bitrate_kbps=container_bitrate_kbps,
+        audio_channels=audio_channels,
+    )
+
+
 def probe_audio_bitrate(path: str) -> float | None:
     """Probe actual audio bitrate in kbps from a downloaded file."""
     safe_path = _safe_ffmpeg_path(path)
@@ -150,16 +235,11 @@ def probe_audio_bitrate(path: str) -> float | None:
             if math.isfinite(bps) and bps > 0:
                 return bps / 1000.0
 
-    stderr = _run_ffmpeg_stderr(safe_path)
-    patterns = (
-        (r"Audio:.*?(\d+)\s*kb/s",)
-        if "Video:" in stderr
-        else (r"Audio:.*?(\d+)\s*kb/s", r"bitrate:\s*(\d+)\s*kb/s")
-    )
-    for pattern in patterns:
-        if match := re.search(pattern, stderr):
-            if (kbps := float(match.group(1))) > 0:
-                return kbps
+    probe = _parse_ffmpeg_probe(_run_ffmpeg_stderr(safe_path))
+    if probe.audio_bitrate_kbps is not None:
+        return probe.audio_bitrate_kbps
+    if not probe.has_video:
+        return probe.container_bitrate_kbps
     return None
 
 
@@ -176,16 +256,7 @@ def probe_audio_channels(path: str) -> int | None:
             if isinstance(channels, int) and not isinstance(channels, bool) and channels >= 1:
                 return channels
 
-    stderr = _run_ffmpeg_stderr(safe_path)
-    if audio_line := re.search(r"Audio:[^\n]+", stderr):
-        line = audio_line.group(0).lower()
-        for token, count in (("mono", 1), ("stereo", 2), ("quad", 4), ("5.1", 6), ("7.1", 8)):
-            if token in line:
-                return count
-        if ch_match := re.search(r"\b(\d+)\s*channels\b", line):
-            if (channels := int(ch_match.group(1))) >= 1:
-                return channels
-    return None
+    return _parse_ffmpeg_probe(_run_ffmpeg_stderr(safe_path)).audio_channels
 
 
 def exceeds_target_bitrate(
