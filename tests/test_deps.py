@@ -2,6 +2,7 @@ import importlib
 from pathlib import Path
 import sys
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -212,6 +213,19 @@ class CheckDependenciesTests(unittest.TestCase):
         self.assertIsNone(deps.yt_dlp)
         self.assertIsNone(deps.js_runtime)
         self.assertEqual(deps.executables, {"ffmpeg": "/usr/bin/ffmpeg"})
+
+
+class PackagingDependencyTests(unittest.TestCase):
+    def test_pyproject_declares_pep440_yt_dlp_floor(self) -> None:
+        pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        dependencies = data["project"]["dependencies"]
+        yt_dlp_deps = [dep for dep in dependencies if dep.startswith("yt-dlp")]
+        self.assertEqual(len(yt_dlp_deps), 1, dependencies)
+        self.assertRegex(
+            yt_dlp_deps[0],
+            r"^yt-dlp\[default\]>=(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))+$",
+        )
 
 
 if __name__ == "__main__":

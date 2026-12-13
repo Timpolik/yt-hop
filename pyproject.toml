@@ -14,7 +14,7 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "yt-dlp[default]",
+    "yt-dlp[default]>=2026.12.12",
 ]
 classifiers = [
     "Environment :: Console",
