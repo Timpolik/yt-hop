@@ -27,7 +27,7 @@ A lightweight command-line YouTube and YouTube Music audio downloader with autom
 - [`curl`](https://curl.se/)
 - [`ffmpeg`](https://ffmpeg.org/)
 - [`deno`](https://deno.com/) or [`node`](https://nodejs.org/) *(JavaScript runtime auto-detected for `yt-dlp`, preferring `deno` when both are installed)*
-- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) *(installed automatically as `yt-dlp[default]` when using `pipx`; required on `PATH` only if running directly from a cloned repo without `pipx`)*
+- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) *(installed automatically as `yt-dlp[default]` meeting the minimum version floor in [`pyproject.toml`](pyproject.toml) when using `pipx`; required in the active Python environment or on `PATH` only if running directly from a cloned repo without `pipx`)*
 
 ## Installation
 
@@ -41,13 +41,13 @@ pipx install git+https://github.com/Timpolik/yt-hop.git
 
 #### Upgrading
 
-Update `yt-hop` to the latest version from `main`:
+Update `yt-hop` to the latest version from `main` (automatically upgrades the managed `yt-dlp[default]` dependency whenever a release raises the minimum version floor in [`pyproject.toml`](pyproject.toml)):
 
 ```bash
 pipx upgrade yt-hop
 ```
 
-Refresh only the managed `yt-dlp` dependency inside the `pipx` environment (useful when YouTube updates extractors):
+Refresh only the managed `yt-dlp` dependency inside the `pipx` environment between `yt-hop` releases (useful when YouTube updates extractors; `yt-hop` sets no upper version cap):
 
 ```bash
 pipx runpip yt-hop install -U "yt-dlp[default]"
@@ -63,7 +63,7 @@ pipx install -e .
 
 ### Direct Execution Without `pipx`
 
-You can also run `yt-hop` directly from a cloned repository without installing it, provided `yt-dlp` is available in your active Python environment or on `PATH`:
+You can also run `yt-hop` directly from a cloned repository without installing it, provided a compatible `yt-dlp` (at or above the floor in [`pyproject.toml`](pyproject.toml)) is available in your active Python environment or on `PATH`:
 
 ```bash
 python3 -m yt_hop "https://www.youtube.com/watch?v=VIDEO_ID"
