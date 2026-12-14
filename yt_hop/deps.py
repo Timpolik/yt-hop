@@ -42,6 +42,7 @@ def _find_safe_spec(name: str) -> importlib.machinery.ModuleSpec | None:
     """Find a module spec using the same safe-path rules as `python -P`."""
     if sys.flags.safe_path or not sys.path:
         return importlib.util.find_spec(name)
+    # Skip sys.path[0] (CWD) to match 'python -P' so a local yt_dlp.py cannot shadow an installed package.
     safe_path = sys.path[1:]
     for finder in list(sys.meta_path):
         if finder is importlib.machinery.PathFinder:
@@ -59,13 +60,13 @@ def resolve_yt_dlp() -> list[str] | None:
     spec = _find_safe_spec("yt_dlp")
     if spec is not None and spec.origin is not None:
         return [sys.executable, "-P", "-m", "yt_dlp"]
-    exe = shutil.which("yt-dlp")
-    return [exe] if exe else None
+    executable = shutil.which("yt-dlp")
+    return [executable] if executable else None
 
 
 def resolve_js_runtime() -> str | None:
     """Detect an available JS runtime for yt-dlp (prefers deno, then node)."""
-    return next((r for r in JS_RUNTIMES if shutil.which(r)), None)
+    return next((runtime for runtime in JS_RUNTIMES if shutil.which(runtime)), None)
 
 
 def _args_before_separator(args: Sequence[str]) -> list[str]:
@@ -83,13 +84,13 @@ def iter_cli_flag_values(args: Sequence[str], flag: str) -> list[str]:
     values: list[str] = []
     idx = 0
     while idx < len(tokens):
-        tok = tokens[idx]
-        if tok == flag and idx + 1 < len(tokens):
+        token = tokens[idx]
+        if token == flag and idx + 1 < len(tokens):
             values.append(tokens[idx + 1])
             idx += 2
             continue
-        if tok.startswith(prefix):
-            values.append(tok[len(prefix) :])
+        if token.startswith(prefix):
+            values.append(token[len(prefix) :])
         idx += 1
     return values
 

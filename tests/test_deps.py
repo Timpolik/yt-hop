@@ -1,10 +1,10 @@
 import importlib
-from pathlib import Path
 import sys
 import tempfile
 import tomllib
-from types import SimpleNamespace
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from yt_hop.deps import (

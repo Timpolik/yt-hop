@@ -203,13 +203,16 @@ yt-hop/
 ├── yt_hop/
 │   ├── __init__.py      # Package version metadata
 │   ├── __main__.py      # `python3 -m yt_hop` entry point
-│   ├── audio.py         # Codec matching, ffprobe/ffmpeg probing, encoding policy & ffmpeg commands
+│   ├── audio.py         # Codec matching, encoding policy/plan, ffmpeg commands & atomic writes
 │   ├── cli.py           # Main CLI parser, override/output-dir validation & track orchestration
 │   ├── config.py        # Config schema, XDG path resolution, TOML validation & atomic persistence
 │   ├── config_cli.py    # `yt-hop config` subcommand parser, routing & output formatting
 │   ├── deps.py          # Upfront dependency probing & `--`-aware yt-dlp flag helpers
-│   └── downloader.py    # Playlist expansion, yt-dlp extraction, CDN failover, chunked curl & prompts
-├── tests/               # Standard-library unittest suite covering each module
+│   ├── downloader.py    # CDN failover, chunked curl downloads & track orchestration
+│   ├── extract.py       # Playlist expansion & yt-dlp stream metadata extraction
+│   ├── metadata.py      # Default tag extraction, filename sanitization & interactive prompts
+│   └── probe.py         # Single-pass ffprobe and fallback ffmpeg -i audio probing
+├── tests/               # Standard-library unittest suite mirroring each module
 ├── config.example.toml  # Commented default configuration template
 ├── LICENSE              # PolyForm Noncommercial License 1.0.0
 └── pyproject.toml       # Package metadata and `yt-hop` console script entry point

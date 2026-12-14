@@ -437,6 +437,7 @@ def load_config(
 
 
 def _format_toml_string(value: str) -> str:
+    # json.dumps leaves ASCII DEL (0x7f) unescaped, which TOML basic strings disallow.
     return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
@@ -469,6 +470,7 @@ def format_config_toml(overrides: Mapping[str, Any] | None = None) -> str:
 
 
 def _write_atomic_text(path: Path, content: str) -> None:
+    # Resolve symlinks first so atomic replacement updates the target file instead of replacing the symlink.
     target = path.resolve() if path.is_symlink() else path
     tmp_path: Path | None = None
     try:

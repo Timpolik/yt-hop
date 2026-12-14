@@ -1,9 +1,9 @@
 import contextlib
 import io
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from yt_hop import __version__, cli
@@ -202,7 +202,7 @@ class CliRuntimeBehaviorTests(_IsolatedConfigTestCase):
         self.assertIn("Failed to fetch playlist", err)
 
 
-class ConfigCliTests(_IsolatedConfigTestCase):
+class ConfigSubcommandTests(_IsolatedConfigTestCase):
     def test_config_help_exposes_all_keys_without_checking_dependencies(self) -> None:
         for argv in (
             ["config", "--help"],
@@ -351,6 +351,8 @@ class ConfigCliTests(_IsolatedConfigTestCase):
             self.assertIn(expected_err, err)
             mock_check.assert_not_called()
 
+
+class CliConfigIntegrationTests(_IsolatedConfigTestCase):
     def test_one_time_cli_overrides_take_precedence_without_mutating_config(self) -> None:
         self.xdg_config_file.parent.mkdir(parents=True, exist_ok=True)
         original_toml = (

@@ -1,15 +1,15 @@
 import contextlib
 import io
-import json
 import os
 import subprocess
 import tempfile
-from typing import Any
 import unittest
+from typing import Any
 from unittest.mock import patch
 
 from yt_hop import downloader
 from yt_hop.config import Config
+from yt_hop.probe import AudioProbeResult
 
 _STREAM_URL = "https://rr1---sn-aaa.googlevideo.com/v"
 _WATCH_URL = "https://www.youtube.com/watch?v=ok"
@@ -72,72 +72,12 @@ def _run_download_track(
 
 
 class DownloaderHelperTests(unittest.TestCase):
-    def test_sanitize_replaces_invalid_chars_and_uses_fallback(self) -> None:
-        self.assertEqual(downloader.sanitize('  A/B:C*?"<>|  ', "Fallback"), "A_B_C______")
-        self.assertEqual(downloader.sanitize("...", "Fallback"), "Fallback")
-        self.assertEqual(downloader.sanitize("   ", "Fallback"), "Fallback")
-
-    def test_sanitize_strips_leading_and_trailing_dots_and_whitespace(self) -> None:
-        cases = (
-            ("dots_and_space_fallback", ". .", "Fallback"),
-            ("alternating_dots_and_spaces_fallback", " . . . ", "Fallback"),
-            ("tabs_and_newlines_with_dots_fallback", "\t. .\n", "Fallback"),
-            ("unicode_whitespace_with_dots_fallback", ".\u00a0.\u3000.", "Fallback"),
-            ("dots_enclosing_spaces_around_text", "... Track ...", "Track"),
-            ("mixed_tabs_spaces_dots_around_text", "  \t.. Track ..\t  ", "Track"),
-            ("unicode_whitespace_and_dots_around_text", ".\u00a0. Track .\u3000.", "Track"),
-            ("trailing_dot_and_newline", "Track.\n", "Track"),
-            ("surrounding_newlines_and_dots", "\n...Track...\r\n", "Track"),
-            ("preserves_internal_dots_and_spaces", "Mr. Blue Sky", "Mr. Blue Sky"),
-            ("trims_edges_but_keeps_internal_dots", "... Mr. Blue Sky ...", "Mr. Blue Sky"),
-            ("preserves_spaced_internal_dot", "A . B", "A . B"),
-            ("preserves_internal_newline", "Line1\nLine2", "Line1\nLine2"),
-            ("replaces_invalid_chars_before_trimming", " . / . ", "_"),
-            ("invalid_char_inside_dots", "..|..", "_"),
-        )
-        for label, raw, expected in cases:
-            with self.subTest(case=label):
-                self.assertEqual(downloader.sanitize(raw, "Fallback"), expected)
-
-    def test_prompt_field_keeps_default_clears_on_dash_and_accepts_input(self) -> None:
-        for typed, expected in (("", "Default"), ("-", ""), ("Custom", "Custom")):
-            with self.subTest(typed=typed), patch("builtins.input", return_value=typed):
-                self.assertEqual(downloader.prompt_field("Title", "Default"), expected)
-
-    def test_extract_default_metadata_handles_topic_artists_and_sticky_fields(self) -> None:
-        cases = (
-            (
-                "artists_and_album",
-                {"track": "Track", "title": "Video", "artists": ["A", "B"], "album": "LP"},
-                ("", ""),
-                downloader.TrackMetadata("Track", "A, B", "LP"),
-            ),
-            (
-                "uploader_topic_stripped_and_playlist_album",
-                {"title": "Song", "uploader": "Band - Topic", "playlist_title": "Mix"},
-                ("", ""),
-                downloader.TrackMetadata("Song", "Band", "Mix"),
-            ),
-            (
-                "sticky_overrides_detected",
-                {"title": "Song", "artist": "Detected", "album": "Detected Album"},
-                ("Sticky Artist", "Sticky Album"),
-                downloader.TrackMetadata("Song", "Sticky Artist", "Sticky Album"),
-            ),
-        )
-        for name, info, sticky, expected in cases:
-            with self.subTest(case=name):
-                self.assertEqual(
-                    downloader.extract_default_metadata(info, sticky[0], sticky[1]),
-                    expected,
-                )
-
     def test_build_candidates_derives_fvip_and_same_rr_backups(self) -> None:
         primary = (
             "https://rr3---sn-aaa.googlevideo.com/videoplayback"
             "?expire=123&mn=sn-aaa,sn-bbb&fvip=5"
         )
-        candidates = downloader.build_candidates(primary)
+        candidates = downloader.build_cdn_candidates(primary)
         self.assertEqual(len(candidates), 3)
         self.assertEqual(candidates[0], primary)
         self.assertIn("rr5---sn-bbb.googlevideo.com", candidates[1])
@@ -158,143 +98,6 @@ class DownloaderHelperTests(unittest.TestCase):
                 with open(hdr, "w", encoding="latin-1") as f:
                     f.write(raw)
                 self.assertEqual(downloader.parse_content_range(hdr), expected)
-
-    def test_fetch_track_info_tries_visionos_then_falls_back(self) -> None:
-        yt_dlp_cmd = ["/usr/bin/yt-dlp", "--js-runtimes", "deno", "--remote-components", "ejs:github"]
-        payload = json.dumps({"url": _STREAM_URL, "acodec": "mp4a.40.2"})
-        stderr = io.StringIO()
-        with (
-            patch(
-                "yt_hop.downloader.subprocess.check_output",
-                side_effect=[subprocess.CalledProcessError(1, "yt-dlp"), payload],
-            ) as mock_co,
-            contextlib.redirect_stderr(stderr),
-        ):
-            info = downloader.fetch_track_info("https://www.youtube.com/watch?v=abc", yt_dlp_cmd=yt_dlp_cmd)
-
-        self.assertEqual(info["url"], _STREAM_URL)
-        self.assertEqual(mock_co.call_count, 2)
-        first_cmd, second_cmd = mock_co.call_args_list[0].args[0], mock_co.call_args_list[1].args[0]
-        self.assertIn("youtube:player_client=visionos", first_cmd)
-        self.assertNotIn("youtube:player_client=visionos", second_cmd)
-        self.assertIn("deno", second_cmd)
-        self.assertEqual(first_cmd[-2:], ["--", "https://www.youtube.com/watch?v=abc"])
-        self.assertEqual(second_cmd[-2:], ["--", "https://www.youtube.com/watch?v=abc"])
-        self.assertIn("visionos client failed", stderr.getvalue())
-
-    def test_fetch_track_info_handles_invalid_and_multiline_json(self) -> None:
-        payload = json.dumps({"url": _STREAM_URL, "acodec": "mp4a.40.2"})
-        stderr = io.StringIO()
-        with (
-            patch("yt_hop.downloader.subprocess.check_output", side_effect=["", payload]) as mock_co,
-            contextlib.redirect_stderr(stderr),
-        ):
-            info = downloader.fetch_track_info("https://www.youtube.com/watch?v=abc", yt_dlp_cmd=["/usr/bin/yt-dlp"])
-        self.assertEqual(info["url"], _STREAM_URL)
-        self.assertEqual(mock_co.call_count, 2)
-        self.assertIn("visionos client failed", stderr.getvalue())
-
-        multiline = '{"url": "https://a"}\n{"url": "https://b"}\n'
-        with (
-            patch("yt_hop.downloader.subprocess.check_output", side_effect=[multiline, multiline]),
-            contextlib.redirect_stderr(io.StringIO()),
-        ):
-            self.assertIsNone(
-                downloader.fetch_track_info("https://music.youtube.com/browse/MPREb_123", yt_dlp_cmd=["/usr/bin/yt-dlp"])
-            )
-
-    def test_fetch_track_info_selects_format_and_respects_player_client_override(self) -> None:
-        payload = json.dumps({"url": _STREAM_URL, "acodec": "opus"})
-        with patch("yt_hop.downloader.subprocess.check_output", return_value=payload) as mock_co:
-            info = downloader.fetch_track_info(
-                "https://www.youtube.com/watch?v=abc", yt_dlp_cmd=["/usr/bin/yt-dlp"], output_format="opus"
-            )
-        self.assertIsNotNone(info)
-        self.assertEqual(
-            _flag_val(mock_co.call_args.args[0], "-f"),
-            "ba[acodec=opus][protocol=https]/ba[protocol=https]",
-        )
-
-        # Explicit youtube: extractor args skip visionos so yt-dlp does not overwrite them
-        for extra in (
-            ["--extractor-args", "youtube:player_client=web"],
-            ["--extractor-args", "youtube:player-client=web"],
-            ["--extractor-args=YouTube:PLAYER-CLIENT=mweb"],
-            ["--extractor-args", "youtube:lang=el"],
-            ["--extractor-args=youtube:po_token=web+abc"],
-        ):
-            with (
-                self.subTest(extra=extra),
-                patch("yt_hop.downloader.subprocess.check_output", side_effect=subprocess.CalledProcessError(1, "yt-dlp")) as mock_co_ov,
-            ):
-                self.assertIsNone(
-                    downloader.fetch_track_info("https://www.youtube.com/watch?v=abc", yt_dlp_cmd=["/usr/bin/yt-dlp", *extra])
-                )
-            self.assertEqual(mock_co_ov.call_count, 1)
-            self.assertNotIn("youtube:player_client=visionos", mock_co_ov.call_args.args[0])
-
-        # Non-youtube extractor args still try visionos first
-        with patch("yt_hop.downloader.subprocess.check_output", return_value=payload) as mock_co_other:
-            info_other = downloader.fetch_track_info(
-                "https://www.youtube.com/watch?v=abc",
-                yt_dlp_cmd=["/usr/bin/yt-dlp", "--extractor-args", "youtubetab:skip=authcheck"],
-            )
-        self.assertIsNotNone(info_other)
-        self.assertIn("youtube:player_client=visionos", mock_co_other.call_args.args[0])
-
-    def test_fetch_track_info_skips_visionos_when_cookies_enabled(self) -> None:
-        payload = json.dumps({"url": _STREAM_URL, "acodec": "mp4a.40.2"})
-        cases = (
-            (["--cookies-from-browser", "firefox"], False),
-            (["--cookies-from-browser=firefox"], False),
-            (["--cookies", "/tmp/cookies.txt"], False),
-            (["--cookies=/tmp/cookies.txt"], False),
-            (["--cookies-from-browser", "firefox", "--no-cookies-from-browser"], True),
-            (["--cookies", "/tmp/cookies.txt", "--no-cookies"], True),
-        )
-        for extra, expect_visionos in cases:
-            with (
-                self.subTest(extra=extra),
-                patch("yt_hop.downloader.subprocess.check_output", return_value=payload) as mock_co,
-            ):
-                info = downloader.fetch_track_info(
-                    "https://music.youtube.com/watch?v=abc", yt_dlp_cmd=["/usr/bin/yt-dlp", *extra]
-                )
-            self.assertIsNotNone(info)
-            self.assertEqual(mock_co.call_count, 1)
-            cmd = mock_co.call_args.args[0]
-            if expect_visionos:
-                self.assertIn("youtube:player_client=visionos", cmd)
-            else:
-                self.assertNotIn("youtube:player_client=visionos", cmd)
-
-    def test_fetch_playlist_urls_expands_ids_and_preserves_host(self) -> None:
-        yt_dlp_cmd = ["/usr/bin/yt-dlp", "--js-runtimes", "node"]
-        for playlist_url, expected_host in (
-            ("https://music.youtube.com/playlist?list=PL123", "music.youtube.com"),
-            ("https://www.youtube.com/playlist?list=PL123", "www.youtube.com"),
-        ):
-            with (
-                self.subTest(playlist_url=playlist_url),
-                patch("yt_hop.downloader.subprocess.check_output", return_value="id1\n\n id2 \n") as mock_co,
-            ):
-                urls = downloader.fetch_playlist_urls(playlist_url, yt_dlp_cmd=yt_dlp_cmd)
-            self.assertEqual(
-                urls,
-                [f"https://{expected_host}/watch?v=id1", f"https://{expected_host}/watch?v=id2"],
-            )
-            mock_co.assert_called_once_with(
-                [*yt_dlp_cmd, "--flat-playlist", "--print", "id", "--", playlist_url],
-                text=True,
-            )
-
-        with patch(
-            "yt_hop.downloader.subprocess.check_output",
-            side_effect=subprocess.CalledProcessError(1, "yt-dlp"),
-        ):
-            self.assertIsNone(
-                downloader.fetch_playlist_urls("https://www.youtube.com/playlist?list=BAD", yt_dlp_cmd=yt_dlp_cmd)
-            )
 
     def test_download_chunked_applies_custom_chunk_size_and_connect_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -444,31 +247,40 @@ class DownloaderHelperTests(unittest.TestCase):
             ),
         )
         for name, responses, expected_ok, expected_body in cases:
-            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmpdir:
-                dest = os.path.join(tmpdir, "out")
-                chunk_path = os.path.join(tmpdir, "chunk")
-                hdr_path = os.path.join(tmpdir, "headers")
-                it = iter(responses)
+            with self.subTest(case=name):
+                self._assert_chunked_range_case(responses, expected_ok, expected_body)
 
-                def fake_curl(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[bytes]:
-                    body, hdrs = next(it)
-                    if body is not None:
-                        with open(chunk_path, "wb") as f:
-                            f.write(body)
-                    with open(hdr_path, "w", encoding="latin-1") as f:
-                        f.write(hdrs)
-                    return subprocess.CompletedProcess(cmd, 0)
+    def _assert_chunked_range_case(
+        self,
+        responses: list[tuple[bytes | None, str]],
+        expected_ok: bool,
+        expected_body: bytes | None,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dest = os.path.join(tmpdir, "out")
+            chunk_path = os.path.join(tmpdir, "chunk")
+            hdr_path = os.path.join(tmpdir, "headers")
+            it = iter(responses)
 
-                with patch("yt_hop.downloader.subprocess.run", side_effect=fake_curl):
-                    ok = downloader.download_chunked(
-                        _STREAM_URL, dest, {}, tmpdir, chunk_size=4
-                    )
-                self.assertEqual(ok, expected_ok)
-                if expected_body is None:
-                    self.assertFalse(os.path.exists(dest))
-                else:
-                    with open(dest, "rb") as f:
-                        self.assertEqual(f.read(), expected_body)
+            def fake_curl(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[bytes]:
+                body, hdrs = next(it)
+                if body is not None:
+                    with open(chunk_path, "wb") as f:
+                        f.write(body)
+                with open(hdr_path, "w", encoding="latin-1") as f:
+                    f.write(hdrs)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch("yt_hop.downloader.subprocess.run", side_effect=fake_curl):
+                ok = downloader.download_chunked(
+                    _STREAM_URL, dest, {}, tmpdir, chunk_size=4
+                )
+            self.assertEqual(ok, expected_ok)
+            if expected_body is None:
+                self.assertFalse(os.path.exists(dest))
+            else:
+                with open(dest, "rb") as f:
+                    self.assertEqual(f.read(), expected_body)
 
 
 class DownloadTrackTests(unittest.TestCase):
@@ -603,10 +415,10 @@ class DownloadTrackTests(unittest.TestCase):
                 res, out, _, mocks = _run_download_track(
                     info,
                     config_kwargs={"output_format": "opus", "audio_bitrate": req_rate},
-                    extra_patches={"yt_hop.downloader.probe_audio_channels": probed_ch},
+                    extra_patches={"yt_hop.audio.probe_audio_channels": probed_ch},
                 )
                 self.assertTrue(res.succeeded)
-                mocks["yt_hop.downloader.probe_audio_channels"].assert_called_once()
+                mocks["yt_hop.audio.probe_audio_channels"].assert_called_once()
                 cmd = mocks["ffmpeg"].call_args.args[0]
                 self.assertEqual(_flag_val(cmd, "-c:a"), "libopus")
                 self.assertEqual(_flag_val(cmd, "-b:a"), exp_rate)
@@ -639,14 +451,16 @@ class DownloadTrackTests(unittest.TestCase):
                     "connect_timeout": 5,
                     "chunk_size_mib": 4,
                 },
-                extra_patches={"yt_hop.downloader.probe_audio_bitrate": 256.0},
+                extra_patches={
+                    "yt_hop.audio.probe_audio_stream": AudioProbeResult(bitrate_kbps=256.0)
+                },
                 output_dir=out_dir,
             )
             self.assertEqual(res, downloader.TrackResult("Artist", "Album", True))
             self.assertEqual(mocks["fetch"].call_args.kwargs["output_format"], "m4a")
             self.assertEqual(mocks["download"].call_args.kwargs["chunk_size"], 4 << 20)
             self.assertEqual(mocks["download"].call_args.kwargs["connect_timeout"], 5)
-            mocks["yt_hop.downloader.probe_audio_bitrate"].assert_called_once()
+            mocks["yt_hop.audio.probe_audio_stream"].assert_called_once()
             cmd = mocks["ffmpeg"].call_args.args[0]
             self.assertEqual(_flag_val(cmd, "-c:a"), "aac")
             self.assertEqual(_flag_val(cmd, "-b:a"), "96k")
