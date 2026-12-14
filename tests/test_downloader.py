@@ -86,7 +86,7 @@ class DownloaderHelperTests(unittest.TestCase):
         self.assertIn("fallback_count=1", candidates[2])
 
     def test_build_cdn_candidates_ignores_non_ascii_digit_fvip(self) -> None:
-        for bad_fvip in (r"\1", "5/evil", "²", "abc"):
+        for bad_fvip in (r"\1", "5/evil", "²", "abc", "9" * 60):
             with self.subTest(fvip=bad_fvip):
                 primary = (
                     "https://rr3---sn-aaa.googlevideo.com/videoplayback"
@@ -97,6 +97,27 @@ class DownloaderHelperTests(unittest.TestCase):
                 self.assertEqual(candidates[0], primary)
                 self.assertIn("rr3---sn-bbb.googlevideo.com", candidates[1])
                 self.assertIn("fallback_count=1", candidates[1])
+
+    def test_build_cdn_candidates_validates_mn_nodes_and_googlevideo_scope(self) -> None:
+        for primary in (
+            "https://rr3---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=sn-aaa,sn-bbb/evil&fvip=5",
+            "https://rr3---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=sn-aaa,sn-bbb@evil.example&fvip=5",
+            "https://rr3---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=rr3---sn-aaa.googlevideo.com,evil.example/&fvip=5",
+            "https://rr3---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=googlevideo,evil&fvip=5",
+            "https://cdn.example.com/audio?mn=cdn,other&fvip=2",
+        ):
+            with self.subTest(primary=primary):
+                self.assertEqual(downloader.build_cdn_candidates(primary), [primary])
+
+        # Skips malformed mn entries to pick a subsequent valid node, and preserves ISP cache suffixes
+        mixed = (
+            "https://rr3---sn-aaa.c.googlevideo.com/videoplayback"
+            "?expire=123&mn=sn-aaa,bad/node,sn-bbb&fvip=5"
+        )
+        candidates = downloader.build_cdn_candidates(mixed)
+        self.assertEqual(len(candidates), 3)
+        self.assertIn("rr5---sn-bbb.c.googlevideo.com", candidates[1])
+        self.assertIn("rr3---sn-bbb.c.googlevideo.com", candidates[2])
 
     def test_parse_content_range_handles_last_header_and_unknown_total(self) -> None:
         cases = (

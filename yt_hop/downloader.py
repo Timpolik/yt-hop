@@ -32,6 +32,8 @@ from yt_hop.metadata import (
 )
 
 _CDN_RR_PREFIX_RE = re.compile(r"^rr\d+---")
+_CDN_NODE_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", re.ASCII)
+_MAX_DNS_LABEL_LEN = 63
 _HEADER_BLOCK_SPLIT_RE = re.compile(r"\r?\n\r?\n")
 _HTTP_STATUS_RE = re.compile(r"^HTTP/\S+\s+(\d{3})\b", re.IGNORECASE)
 _CONTENT_RANGE_RE = re.compile(
@@ -51,38 +53,62 @@ def build_cdn_candidates(primary_url: str) -> list[str]:
     # Derive alternate googlevideo.com CDN nodes from mn and fvip query parameters with fallback_count=1 for connection failover.
     parsed_url = urllib.parse.urlsplit(primary_url)
     query_params = urllib.parse.parse_qs(parsed_url.query)
-    cdn_nodes = query_params.get("mn", [""])[0].split(",")
+    cdn_nodes = [node.lower() for node in query_params.get("mn", [""])[0].split(",")]
     fvip = query_params.get("fvip", [""])[0]
 
     candidates = [primary_url]
     hostname = parsed_url.hostname
-    if not hostname:
+    if not hostname or not hostname.endswith(".googlevideo.com"):
         return candidates
 
-    current_node = next((node for node in cdn_nodes if node and node in hostname), None)
-    backup_node = next((node for node in cdn_nodes if node and node not in hostname), None)
-    if current_node and backup_node:
-        alt_query = f"{parsed_url.query}&fallback_count=1"
-        if fvip.isascii() and fvip.isdigit():
-            alt_host = _CDN_RR_PREFIX_RE.sub(
-                f"rr{fvip}---", hostname.replace(current_node, backup_node, 1)
-            )
+    first_label, _, host_suffix = hostname.partition(".")
+    current_node = next(
+        (node for node in cdn_nodes if node and node in first_label), None
+    )
+    backup_node = next(
+        (
+            node
+            for node in cdn_nodes
+            if node and node not in first_label and _CDN_NODE_RE.fullmatch(node)
+        ),
+        None,
+    )
+    if not (current_node and backup_node):
+        return candidates
+
+    replaced_label = first_label.replace(current_node, backup_node, 1)
+    if (
+        not _CDN_NODE_RE.fullmatch(replaced_label)
+        or len(replaced_label) > _MAX_DNS_LABEL_LEN
+    ):
+        return candidates
+
+    alt_query = f"{parsed_url.query}&fallback_count=1"
+    if fvip.isascii() and fvip.isdigit():
+        alt_label = _CDN_RR_PREFIX_RE.sub(f"rr{fvip}---", replaced_label)
+        if len(alt_label) <= _MAX_DNS_LABEL_LEN:
             candidates.append(
                 urllib.parse.urlunsplit(
-                    (parsed_url.scheme, alt_host, parsed_url.path, alt_query, parsed_url.fragment)
+                    (
+                        parsed_url.scheme,
+                        f"{alt_label}.{host_suffix}",
+                        parsed_url.path,
+                        alt_query,
+                        parsed_url.fragment,
+                    )
                 )
             )
-        same_rr_url = urllib.parse.urlunsplit(
-            (
-                parsed_url.scheme,
-                hostname.replace(current_node, backup_node, 1),
-                parsed_url.path,
-                alt_query,
-                parsed_url.fragment,
-            )
+    same_rr_url = urllib.parse.urlunsplit(
+        (
+            parsed_url.scheme,
+            f"{replaced_label}.{host_suffix}",
+            parsed_url.path,
+            alt_query,
+            parsed_url.fragment,
         )
-        if same_rr_url not in candidates:
-            candidates.append(same_rr_url)
+    )
+    if same_rr_url not in candidates:
+        candidates.append(same_rr_url)
     return candidates
 
 
