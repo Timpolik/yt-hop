@@ -104,6 +104,10 @@ class DownloaderHelperTests(unittest.TestCase):
             "https://rr3---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=sn-aaa,sn-bbb@evil.example&fvip=5",
             "https://rr3---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=rr3---sn-aaa.googlevideo.com,evil.example/&fvip=5",
             "https://rr3---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=googlevideo,evil&fvip=5",
+            "https://rr3---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=rr3,sn-bbb&fvip=5",
+            "https://rr3---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=a,sn-bbb&fvip=5",
+            "https://---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=sn-aaa,sn-bbb&fvip=5",
+            "https://rr3---.googlevideo.com/videoplayback?expire=123&fvip=5",
             "https://cdn.example.com/audio?mn=cdn,other&fvip=2",
         ):
             with self.subTest(primary=primary):
@@ -118,6 +122,32 @@ class DownloaderHelperTests(unittest.TestCase):
         self.assertEqual(len(candidates), 3)
         self.assertIn("rr5---sn-bbb.c.googlevideo.com", candidates[1])
         self.assertIn("rr3---sn-bbb.c.googlevideo.com", candidates[2])
+
+    def test_build_cdn_candidates_matches_exact_host_node_segment(self) -> None:
+        # Suffixed ISP cache node fails over cleanly to its shorter base node regardless of mn order
+        for mn_param in (
+            "sn-4g5ednsd-30al,sn-4g5ednsd",
+            "sn-4g5ednsd,sn-4g5ednsd-30al,sn-4g5e6nsd",
+        ):
+            with self.subTest(mn=mn_param):
+                primary = (
+                    "https://rr3---sn-4g5ednsd-30al.googlevideo.com/videoplayback"
+                    f"?expire=123&mn={mn_param}&fvip=5"
+                )
+                candidates = downloader.build_cdn_candidates(primary)
+                self.assertEqual(len(candidates), 3)
+                self.assertEqual(candidates[0], primary)
+                self.assertIn("rr5---sn-4g5ednsd.googlevideo.com", candidates[1])
+                self.assertIn("rr3---sn-4g5ednsd.googlevideo.com", candidates[2])
+
+        # Bare node hostnames without an rr prefix rewrite cleanly without duplicating candidates
+        bare = (
+            "https://sn-aaa.googlevideo.com/videoplayback"
+            "?expire=123&mn=sn-aaa,sn-bbb&fvip=5"
+        )
+        bare_candidates = downloader.build_cdn_candidates(bare)
+        self.assertEqual(len(bare_candidates), 2)
+        self.assertIn("sn-bbb.googlevideo.com", bare_candidates[1])
 
     def test_parse_content_range_handles_last_header_and_unknown_total(self) -> None:
         cases = (

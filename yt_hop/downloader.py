@@ -62,21 +62,26 @@ def build_cdn_candidates(primary_url: str) -> list[str]:
         return candidates
 
     first_label, _, host_suffix = hostname.partition(".")
-    current_node = next(
-        (node for node in cdn_nodes if node and node in first_label), None
-    )
+    if "---" in first_label:
+        rr_prefix, separator, host_node = first_label.partition("---")
+    else:
+        rr_prefix, separator, host_node = "", "", first_label
+
+    if not host_node or host_node not in cdn_nodes:
+        return candidates
+
     backup_node = next(
         (
             node
             for node in cdn_nodes
-            if node and node not in first_label and _CDN_NODE_RE.fullmatch(node)
+            if node != host_node and _CDN_NODE_RE.fullmatch(node)
         ),
         None,
     )
-    if not (current_node and backup_node):
+    if not backup_node:
         return candidates
 
-    replaced_label = first_label.replace(current_node, backup_node, 1)
+    replaced_label = f"{rr_prefix}{separator}{backup_node}"
     if (
         not _CDN_NODE_RE.fullmatch(replaced_label)
         or len(replaced_label) > _MAX_DNS_LABEL_LEN
