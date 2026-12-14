@@ -21,7 +21,8 @@ from yt_hop.deps import (
     check_dependencies,
     has_js_runtime_override,
 )
-from yt_hop.downloader import download_track, fetch_playlist_urls
+from yt_hop.downloader import download_track
+from yt_hop.extract import fetch_playlist_urls
 
 _EPILOG = """\
 configuration subcommands:
