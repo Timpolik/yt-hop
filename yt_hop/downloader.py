@@ -31,7 +31,6 @@ from yt_hop.metadata import (
     sanitize,
 )
 
-
 _CDN_RR_PREFIX_RE = re.compile(r"^rr\d+---")
 _HEADER_BLOCK_SPLIT_RE = re.compile(r"\r?\n\r?\n")
 _HTTP_STATUS_RE = re.compile(r"^HTTP/\S+\s+(\d{3})\b", re.IGNORECASE)

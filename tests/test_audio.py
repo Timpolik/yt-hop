@@ -4,6 +4,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from unittest.mock import patch
 
 from yt_hop import audio
@@ -184,38 +185,42 @@ class EncodingPlanTests(unittest.TestCase):
 
 
 class AtomicFfmpegWriteTests(unittest.TestCase):
+    def _assert_atomic_stage_and_replace(self, filename: str) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dest = os.path.join(tmpdir, filename)
+            expected_ext = os.path.splitext(filename)[1]
+            observed_staged: list[str] = []
+
+            def fake_ffmpeg(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[bytes]:
+                self.assertTrue(check)
+                staged = cmd[-1]
+                observed_staged.append(staged)
+                self.assertNotEqual(staged, dest)
+                self.assertEqual(os.path.dirname(os.path.dirname(staged)), tmpdir)
+                self.assertTrue(os.path.basename(os.path.dirname(staged)).startswith(".yt-hop-"))
+                self.assertEqual(os.path.basename(staged), f"output{expected_ext}")
+                self.assertFalse(os.path.exists(dest))
+                with open(staged, "wb") as f:
+                    f.write(b"VALID_AUDIO")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch("yt_hop.audio.subprocess.run", side_effect=fake_ffmpeg):
+                audio.run_ffmpeg_atomic(
+                    dest,
+                    lambda staged_dest: audio.build_ffmpeg_cmd(
+                        "/tmp/in", staged_dest, copy_stream=True
+                    ),
+                )
+
+            self.assertEqual(len(observed_staged), 1)
+            self.assertEqual(os.listdir(tmpdir), [filename])
+            with open(dest, "rb") as f:
+                self.assertEqual(f.read(), b"VALID_AUDIO")
+
     def test_run_ffmpeg_atomic_stages_in_dest_dir_and_replaces_target(self) -> None:
         for filename in ("Song.m4a", "Song.mp3", "Song.opus", "Track.M4A"):
-            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as tmpdir:
-                dest = os.path.join(tmpdir, filename)
-                expected_ext = os.path.splitext(filename)[1]
-                observed_staged: list[str] = []
-
-                def fake_ffmpeg(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[bytes]:
-                    self.assertTrue(check)
-                    staged = cmd[-1]
-                    observed_staged.append(staged)
-                    self.assertNotEqual(staged, dest)
-                    self.assertEqual(os.path.dirname(os.path.dirname(staged)), tmpdir)
-                    self.assertTrue(os.path.basename(os.path.dirname(staged)).startswith(".yt-hop-"))
-                    self.assertEqual(os.path.basename(staged), f"output{expected_ext}")
-                    self.assertFalse(os.path.exists(dest))
-                    with open(staged, "wb") as f:
-                        f.write(b"VALID_AUDIO")
-                    return subprocess.CompletedProcess(cmd, 0)
-
-                with patch("yt_hop.audio.subprocess.run", side_effect=fake_ffmpeg):
-                    audio.run_ffmpeg_atomic(
-                        dest,
-                        lambda staged_dest: audio.build_ffmpeg_cmd(
-                            "/tmp/in", staged_dest, copy_stream=True
-                        ),
-                    )
-
-                self.assertEqual(len(observed_staged), 1)
-                self.assertEqual(os.listdir(tmpdir), [filename])
-                with open(dest, "rb") as f:
-                    self.assertEqual(f.read(), b"VALID_AUDIO")
+            with self.subTest(filename=filename):
+                self._assert_atomic_stage_and_replace(filename)
 
     def test_run_ffmpeg_atomic_preserves_existing_file_mode_on_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -239,38 +244,43 @@ class AtomicFfmpegWriteTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(os.stat(dest).st_mode), 0o640)
             self.assertEqual(os.listdir(tmpdir), ["Song.m4a"])
 
+    def _assert_atomic_cleanup_on_error(
+        self,
+        exc_factory: Callable[[], BaseException],
+        has_existing: bool,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dest = os.path.join(tmpdir, "Song.m4a")
+            if has_existing:
+                with open(dest, "wb") as f:
+                    f.write(b"EXISTING_GOOD_TRACK")
+
+            def fake_ffmpeg(cmd: list[str], check: bool = False) -> None:
+                with open(cmd[-1], "wb") as f:
+                    f.write(b"CORRUPT_PARTIAL")
+                raise exc_factory()
+
+            with (
+                patch("yt_hop.audio.subprocess.run", side_effect=fake_ffmpeg),
+                self.assertRaises(type(exc_factory())),
+            ):
+                audio.run_ffmpeg_atomic(dest, lambda staged: ["ffmpeg", staged])
+
+            if has_existing:
+                self.assertEqual(os.listdir(tmpdir), ["Song.m4a"])
+                with open(dest, "rb") as f:
+                    self.assertEqual(f.read(), b"EXISTING_GOOD_TRACK")
+            else:
+                self.assertEqual(os.listdir(tmpdir), [])
+
     def test_run_ffmpeg_atomic_cleans_up_and_preserves_existing_on_failure_or_interrupt(self) -> None:
         for exc_factory in (
             lambda: subprocess.CalledProcessError(1, "ffmpeg"),
             lambda: KeyboardInterrupt(),
         ):
             for has_existing in (False, True):
-                with (
-                    self.subTest(exc=type(exc_factory()).__name__, has_existing=has_existing),
-                    tempfile.TemporaryDirectory() as tmpdir,
-                ):
-                    dest = os.path.join(tmpdir, "Song.m4a")
-                    if has_existing:
-                        with open(dest, "wb") as f:
-                            f.write(b"EXISTING_GOOD_TRACK")
-
-                    def fake_ffmpeg(cmd: list[str], check: bool = False) -> None:
-                        with open(cmd[-1], "wb") as f:
-                            f.write(b"CORRUPT_PARTIAL")
-                        raise exc_factory()
-
-                    with (
-                        patch("yt_hop.audio.subprocess.run", side_effect=fake_ffmpeg),
-                        self.assertRaises(type(exc_factory())),
-                    ):
-                        audio.run_ffmpeg_atomic(dest, lambda staged: ["ffmpeg", staged])
-
-                    if has_existing:
-                        self.assertEqual(os.listdir(tmpdir), ["Song.m4a"])
-                        with open(dest, "rb") as f:
-                            self.assertEqual(f.read(), b"EXISTING_GOOD_TRACK")
-                    else:
-                        self.assertEqual(os.listdir(tmpdir), [])
+                with self.subTest(exc=type(exc_factory()).__name__, has_existing=has_existing):
+                    self._assert_atomic_cleanup_on_error(exc_factory, has_existing)
 
     def test_run_ffmpeg_atomic_cleans_up_on_missing_output_or_replace_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

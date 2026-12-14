@@ -107,9 +107,11 @@ def _run_ffmpeg_stderr(safe_path: str) -> str:
 def _parse_ffmpeg_channel_token(token: str) -> int | None:
     if token in _FFMPEG_CHANNEL_LAYOUTS:
         return _FFMPEG_CHANNEL_LAYOUTS[token]
-    if ch_match := _FFMPEG_CHANNELS_COUNT_RE.fullmatch(token):
-        if (channels := int(ch_match.group(1))) >= 1:
-            return channels
+    if (
+        (ch_match := _FFMPEG_CHANNELS_COUNT_RE.fullmatch(token))
+        and (channels := int(ch_match.group(1))) >= 1
+    ):
+        return channels
     if imm_match := _FFMPEG_IMMERSIVE_LAYOUT_RE.fullmatch(token):
         channels = sum(int(group) for group in imm_match.groups())
         if channels >= 1:
@@ -160,15 +162,18 @@ def _parse_ffmpeg_probe(stderr: str) -> _FfmpegProbeInfo:
                 has_video = True
             elif not first_audio_seen:
                 first_audio_seen = True
-                if br_match := _FFMPEG_BITRATE_RE.search(details):
-                    if (kbps := float(br_match.group(1))) > 0:
-                        audio_bitrate_kbps = kbps
+                if (
+                    (br_match := _FFMPEG_BITRATE_RE.search(details))
+                    and (kbps := float(br_match.group(1))) > 0
+                ):
+                    audio_bitrate_kbps = kbps
                 audio_channels = _parse_ffmpeg_audio_channels(details)
-        elif container_bitrate_kbps is None and (
-            dur_match := _FFMPEG_DURATION_RE.match(line)
+        elif (
+            container_bitrate_kbps is None
+            and (dur_match := _FFMPEG_DURATION_RE.match(line))
+            and (kbps := float(dur_match.group(1))) > 0
         ):
-            if (kbps := float(dur_match.group(1))) > 0:
-                container_bitrate_kbps = kbps
+            container_bitrate_kbps = kbps
 
     return _FfmpegProbeInfo(
         has_video=has_video,
