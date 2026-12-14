@@ -77,7 +77,7 @@ class DownloaderHelperTests(unittest.TestCase):
             "https://rr3---sn-aaa.googlevideo.com/videoplayback"
             "?expire=123&mn=sn-aaa,sn-bbb&fvip=5"
         )
-        candidates = downloader.build_candidates(primary)
+        candidates = downloader.build_cdn_candidates(primary)
         self.assertEqual(len(candidates), 3)
         self.assertEqual(candidates[0], primary)
         self.assertIn("rr5---sn-bbb.googlevideo.com", candidates[1])

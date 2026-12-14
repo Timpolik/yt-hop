@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+# Split strictly on CR/LF (not str.splitlines()) so Unicode line separators inside metadata values cannot escape Metadata blocks.
 _FFMPEG_LINE_SPLIT_RE = re.compile(r"\r?\n")
 _FFMPEG_STREAM_RE = re.compile(
     r"^\s*Stream #\d+:\d+(?:\[[^\]]*\])?(?:\([^)]*\))?(?:,[^:\r\n]*)?:\s*(Video|Audio):\s*(.+)$"
@@ -60,6 +61,7 @@ class _FfmpegProbeInfo:
 
 
 def safe_ffmpeg_path(path: str) -> str:
+    # Prefix relative paths starting with '-' or containing ':' in the first segment so ffmpeg does not treat them as options or protocols.
     if not os.path.isabs(path) and (
         path.startswith("-") or ":" in path.split(os.sep, 1)[0]
     ):
@@ -74,15 +76,15 @@ def _run_ffprobe_json(
     if not ffprobe_bin:
         return None
     try:
-        res = subprocess.run(
+        proc = subprocess.run(
             [ffprobe_bin, "-v", "error", *extra_args, "-of", "json", safe_path],
             capture_output=True,
             encoding="utf-8",
             errors="replace",
             check=False,
         )
-        if res.returncode == 0 and res.stdout:
-            data = json.loads(res.stdout)
+        if proc.returncode == 0 and proc.stdout:
+            data = json.loads(proc.stdout)
             if isinstance(data, dict):
                 return data
     except (OSError, json.JSONDecodeError):
@@ -92,14 +94,14 @@ def _run_ffprobe_json(
 
 def _run_ffmpeg_stderr(safe_path: str) -> str:
     try:
-        res = subprocess.run(
+        proc = subprocess.run(
             ["ffmpeg", "-nostdin", "-hide_banner", "-i", safe_path],
             capture_output=True,
             encoding="utf-8",
             errors="replace",
             check=False,
         )
-        return res.stderr or ""
+        return proc.stderr or ""
     except OSError:
         return ""
 
@@ -108,12 +110,12 @@ def _parse_ffmpeg_channel_token(token: str) -> int | None:
     if token in _FFMPEG_CHANNEL_LAYOUTS:
         return _FFMPEG_CHANNEL_LAYOUTS[token]
     if (
-        (ch_match := _FFMPEG_CHANNELS_COUNT_RE.fullmatch(token))
-        and (channels := int(ch_match.group(1))) >= 1
+        (count_match := _FFMPEG_CHANNELS_COUNT_RE.fullmatch(token))
+        and (channels := int(count_match.group(1))) >= 1
     ):
         return channels
-    if imm_match := _FFMPEG_IMMERSIVE_LAYOUT_RE.fullmatch(token):
-        channels = sum(int(group) for group in imm_match.groups())
+    if immersive_match := _FFMPEG_IMMERSIVE_LAYOUT_RE.fullmatch(token):
+        channels = sum(int(group) for group in immersive_match.groups())
         if channels >= 1:
             return channels
     return None
@@ -126,10 +128,10 @@ def _parse_ffmpeg_audio_channels(details: str) -> int | None:
         token = _FFMPEG_TRAILING_PARENS_RE.sub("", raw_part.strip().lower())
         if (channels := _parse_ffmpeg_channel_token(token)) is not None:
             return channels
-        if ambi_match := _FFMPEG_AMBISONIC_LAYOUT_RE.fullmatch(token):
-            order = int(ambi_match.group(1))
+        if ambisonic_match := _FFMPEG_AMBISONIC_LAYOUT_RE.fullmatch(token):
+            order = int(ambisonic_match.group(1))
             base = (order + 1) ** 2
-            extra_token = ambi_match.group(2)
+            extra_token = ambisonic_match.group(2)
             if extra_token is None:
                 return base
             if (extra := _parse_ffmpeg_channel_token(extra_token.strip())) is not None:
@@ -148,6 +150,7 @@ def _parse_ffmpeg_probe(stderr: str) -> _FfmpegProbeInfo:
     for line in _FFMPEG_LINE_SPLIT_RE.split(stderr):
         stripped = line.lstrip(" ")
         indent = len(line) - len(stripped)
+        # Skip indented Metadata: sections so freeform tags cannot spoof Stream or Duration lines.
         if metadata_indent is not None:
             if not stripped or indent > metadata_indent:
                 continue
@@ -163,15 +166,15 @@ def _parse_ffmpeg_probe(stderr: str) -> _FfmpegProbeInfo:
             elif not first_audio_seen:
                 first_audio_seen = True
                 if (
-                    (br_match := _FFMPEG_BITRATE_RE.search(details))
-                    and (kbps := float(br_match.group(1))) > 0
+                    (bitrate_match := _FFMPEG_BITRATE_RE.search(details))
+                    and (kbps := float(bitrate_match.group(1))) > 0
                 ):
                     audio_bitrate_kbps = kbps
                 audio_channels = _parse_ffmpeg_audio_channels(details)
         elif (
             container_bitrate_kbps is None
-            and (dur_match := _FFMPEG_DURATION_RE.match(line))
-            and (kbps := float(dur_match.group(1))) > 0
+            and (duration_match := _FFMPEG_DURATION_RE.match(line))
+            and (kbps := float(duration_match.group(1))) > 0
         ):
             container_bitrate_kbps = kbps
 
@@ -207,9 +210,10 @@ def _parse_ffprobe_result(data: dict[str, Any]) -> AudioProbeResult:
                 ):
                     channels = raw_channels
 
-    fmt = data.get("format")
-    if not has_video and isinstance(fmt, dict):
-        bitrate_candidates.append(fmt.get("bit_rate"))
+    # Only fall back to container bitrate for audio-only inputs; muxed container rates include video.
+    container_format = data.get("format")
+    if not has_video and isinstance(container_format, dict):
+        bitrate_candidates.append(container_format.get("bit_rate"))
 
     bitrate_kbps: float | None = None
     for raw_rate in bitrate_candidates:

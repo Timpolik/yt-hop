@@ -16,8 +16,8 @@ _FORMAT_SELECTORS: dict[str, str] = {
 
 def _has_youtube_extractor_args(yt_dlp_cmd: Sequence[str]) -> bool:
     return any(
-        ":" in val and val.split(":", 1)[0].strip().lower() == "youtube"
-        for val in iter_cli_flag_values(yt_dlp_cmd, "--extractor-args")
+        ":" in arg_value and arg_value.split(":", 1)[0].strip().lower() == "youtube"
+        for arg_value in iter_cli_flag_values(yt_dlp_cmd, "--extractor-args")
     )
 
 
@@ -33,7 +33,7 @@ def fetch_playlist_urls(
 ) -> list[str] | None:
     """Expand a YouTube / YouTube Music playlist URL into individual watch URLs."""
     try:
-        ids = subprocess.check_output(
+        video_ids = subprocess.check_output(
             [
                 *yt_dlp_cmd,
                 "--flat-playlist",
@@ -50,7 +50,11 @@ def fetch_playlist_urls(
         if "music.youtube.com" in playlist_url
         else "www.youtube.com"
     )
-    return [f"https://{host}/watch?v={vid.strip()}" for vid in ids if vid.strip()]
+    return [
+        f"https://{host}/watch?v={video_id.strip()}"
+        for video_id in video_ids
+        if video_id.strip()
+    ]
 
 
 def fetch_track_info(
@@ -60,7 +64,8 @@ def fetch_track_info(
     output_format: str = DEFAULT_OUTPUT_FORMAT,
 ) -> dict[str, Any] | None:
     base_yt_dlp = list(yt_dlp_cmd)
-    fmt_selector = _FORMAT_SELECTORS[output_format]
+    format_selector = _FORMAT_SELECTORS[output_format]
+    # Prefer the lightweight visionos client when no cookies or custom youtube: extractor args are set, avoiding extra JS runtime overhead.
     if _has_youtube_extractor_args(base_yt_dlp) or _has_cookie_override(base_yt_dlp):
         attempts = [base_yt_dlp]
     else:
@@ -70,10 +75,10 @@ def fetch_track_info(
         ]
     for idx, base_cmd in enumerate(attempts):
         try:
-            raw = subprocess.check_output(
+            raw_json = subprocess.check_output(
                 [
                     *base_cmd,
-                    "-f", fmt_selector,
+                    "-f", format_selector,
                     "-j",
                     "--no-playlist",
                     "--",
@@ -81,7 +86,7 @@ def fetch_track_info(
                 ],
                 text=True,
             )
-            info = json.loads(raw)
+            info = json.loads(raw_json)
             if isinstance(info, dict) and info.get("url"):
                 return info
         except (subprocess.CalledProcessError, json.JSONDecodeError):

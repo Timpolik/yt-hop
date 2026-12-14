@@ -6,9 +6,9 @@ from yt_hop import metadata
 
 class MetadataTests(unittest.TestCase):
     def test_sanitize_replaces_invalid_chars_and_uses_fallback(self) -> None:
-        self.assertEqual(metadata.sanitize('  A/B:C*?"<>|  ', "Fallback"), "A_B_C______")
-        self.assertEqual(metadata.sanitize("...", "Fallback"), "Fallback")
-        self.assertEqual(metadata.sanitize("   ", "Fallback"), "Fallback")
+        self.assertEqual(metadata.sanitize_path_component('  A/B:C*?"<>|  ', "Fallback"), "A_B_C______")
+        self.assertEqual(metadata.sanitize_path_component("...", "Fallback"), "Fallback")
+        self.assertEqual(metadata.sanitize_path_component("   ", "Fallback"), "Fallback")
 
     def test_sanitize_strips_leading_and_trailing_dots_and_whitespace(self) -> None:
         cases = (
@@ -30,7 +30,7 @@ class MetadataTests(unittest.TestCase):
         )
         for label, raw, expected in cases:
             with self.subTest(case=label):
-                self.assertEqual(metadata.sanitize(raw, "Fallback"), expected)
+                self.assertEqual(metadata.sanitize_path_component(raw, "Fallback"), expected)
 
     def test_prompt_field_keeps_default_clears_on_dash_and_accepts_input(self) -> None:
         for typed, expected in (("", "Default"), ("-", ""), ("Custom", "Custom")):

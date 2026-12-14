@@ -25,6 +25,7 @@ _DEFAULT_TRANSCODE_BITRATES: dict[str, str] = {
     "mp3": "192k",
     "opus": "160k",
 }
+# ±8% VBR margin so nominal streams (e.g. ~129 kbps AAC) stream-copy cleanly at 128k without lossy re-encoding.
 _BITRATE_VBR_TOLERANCE = 0.08
 OPUS_MAX_KBPS_PER_CHANNEL = 256
 _OPUS_MAX_CHANNELS = 8
@@ -113,7 +114,7 @@ def decide_encoding(
     source_kbps: float | None = _UNSET,
     audio_channels: int | None = _UNSET,
 ) -> EncodingDecision:
-    src_kbps = (
+    resolved_source_kbps = (
         extract_source_bitrate_kbps(info) if source_kbps is _UNSET else source_kbps
     )
     target_kbps = parse_bitrate_kbps(audio_bitrate)
@@ -122,40 +123,40 @@ def decide_encoding(
     if stream_matches_format(info, output_format):
         if target_kbps is None:
             return EncodingDecision(True, output_format, "", "copying stream")
-        if src_kbps is None:
+        if resolved_source_kbps is None:
             return EncodingDecision(
                 True,
                 output_format,
                 "",
                 f"copying native stream; source bitrate unknown, requested {audio_bitrate} not verified",
             )
-        if not exceeds_target_bitrate(src_kbps, target_kbps):
-            if src_kbps < target_kbps * (1.0 - _BITRATE_VBR_TOLERANCE):
+        if not exceeds_target_bitrate(resolved_source_kbps, target_kbps):
+            if resolved_source_kbps < target_kbps * (1.0 - _BITRATE_VBR_TOLERANCE):
                 return EncodingDecision(
                     True,
                     output_format,
                     "",
-                    f"copying native stream; source (~{round(src_kbps)} kbps) is below requested {audio_bitrate}, skipping upsample",
+                    f"copying native stream; source (~{round(resolved_source_kbps)} kbps) is below requested {audio_bitrate}, skipping upsample",
                 )
             return EncodingDecision(True, output_format, "", "copying stream")
         verb = "re-encoding"
     else:
         if target_kbps is None:
-            rate = _DEFAULT_TRANSCODE_BITRATES[output_format]
+            target_bitrate = _DEFAULT_TRANSCODE_BITRATES[output_format]
             return EncodingDecision(
-                False, output_format, rate, f"transcoding to {codec_label} {rate}"
+                False, output_format, target_bitrate, f"transcoding to {codec_label} {target_bitrate}"
             )
         verb = "transcoding"
 
-    rate, clamped = audio_bitrate, False
+    target_bitrate, clamped = audio_bitrate, False
     if output_format == "opus":
         channels = (
             extract_audio_channels(info) if audio_channels is _UNSET else audio_channels
         )
-        rate, clamped = _clamp_opus_bitrate(rate, target_kbps, channels)
+        target_bitrate, clamped = _clamp_opus_bitrate(target_bitrate, target_kbps, channels)
     suffix = f" (clamped from {audio_bitrate} for libopus limit)" if clamped else ""
     return EncodingDecision(
-        False, output_format, rate, f"{verb} to {codec_label} {rate}{suffix}"
+        False, output_format, target_bitrate, f"{verb} to {codec_label} {target_bitrate}{suffix}"
     )
 
 
@@ -215,6 +216,7 @@ def resolve_encoding_plan(
     source_kbps = plan.source_kbps
     audio_channels = plan.audio_channels
     if plan.needs_bitrate_probe:
+        # Single-pass probe captures channels opportunistically without forcing an extra fallback when copying.
         probed = probe_audio_stream(
             audio_path, need_bitrate=True, need_channels=False
         )
@@ -268,11 +270,13 @@ def build_ffmpeg_cmd(
         elif output_format == "mp3":
             cmd += ["-c:a", "libmp3lame", "-b:a", effective_bitrate, "-id3v2_version", "3"]
         else:
+            # Normalize surround layouts to channel layouts supported by libopus.
             cmd += [
                 "-af", "aformat=channel_layouts=7.1|6.1|5.1|5.0|quad|3.0|stereo|mono",
                 "-c:a", "libopus", "-b:a", effective_bitrate,
             ]
     if output_format == "m4a":
+        # Move the MP4 moov atom to the front for immediate playback.
         cmd += ["-movflags", "+faststart"]
     for key, val in (("title", title), ("artist", artist), ("album", album)):
         if val:
@@ -291,27 +295,27 @@ def run_ffmpeg_atomic(
     ext = os.path.splitext(dest_path)[1]
     existing_mode: int | None = None
     try:
-        st = os.lstat(dest_path)
+        dest_stat = os.lstat(dest_path)
     except FileNotFoundError:
-        st = None
-    if st is not None:
-        if stat.S_ISDIR(st.st_mode):
+        dest_stat = None
+    if dest_stat is not None:
+        if stat.S_ISDIR(dest_stat.st_mode):
             raise IsADirectoryError(errno.EISDIR, "Is a directory", dest_path)
-        if stat.S_ISREG(st.st_mode):
-            existing_mode = stat.S_IMODE(st.st_mode)
+        if stat.S_ISREG(dest_stat.st_mode):
+            existing_mode = stat.S_IMODE(dest_stat.st_mode)
 
     with tempfile.TemporaryDirectory(dir=dest_dir, prefix=".yt-hop-") as stage_dir:
-        tmp_dest = os.path.join(stage_dir, f"output{ext}")
-        cmd = list(build_cmd(tmp_dest))
+        staged_dest = os.path.join(stage_dir, f"output{ext}")
+        cmd = list(build_cmd(staged_dest))
         subprocess.run(cmd, check=True)
         if existing_mode is not None:
             with contextlib.suppress(OSError):
-                os.chmod(tmp_dest, existing_mode)
-        os.replace(tmp_dest, dest_path)
+                os.chmod(staged_dest, existing_mode)
+        os.replace(staged_dest, dest_path)
 
 
 def format_audio_status(
     acodec: str, source_kbps: float | None, decision: EncodingDecision
 ) -> str:
-    abr_str = f" (~{round(source_kbps)} kbps)" if source_kbps else ""
-    return f"Audio: {acodec}{abr_str} ({decision.reason})"
+    bitrate_suffix = f" (~{round(source_kbps)} kbps)" if source_kbps else ""
+    return f"Audio: {acodec}{bitrate_suffix} ({decision.reason})"

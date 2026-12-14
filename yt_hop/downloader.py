@@ -28,7 +28,7 @@ from yt_hop.metadata import (
     TrackMetadata,
     extract_default_metadata,
     prompt_track_metadata,
-    sanitize,
+    sanitize_path_component,
 )
 
 _CDN_RR_PREFIX_RE = re.compile(r"^rr\d+---")
@@ -47,59 +47,69 @@ class TrackResult:
     succeeded: bool
 
 
-def build_candidates(primary_url: str) -> list[str]:
-    u = urllib.parse.urlsplit(primary_url)
-    qs = urllib.parse.parse_qs(u.query)
-    mn = qs.get("mn", [""])[0].split(",")
-    fvip = qs.get("fvip", [""])[0]
+def build_cdn_candidates(primary_url: str) -> list[str]:
+    # Derive alternate googlevideo.com CDN nodes from mn and fvip query parameters with fallback_count=1 for connection failover.
+    parsed_url = urllib.parse.urlsplit(primary_url)
+    query_params = urllib.parse.parse_qs(parsed_url.query)
+    cdn_nodes = query_params.get("mn", [""])[0].split(",")
+    fvip = query_params.get("fvip", [""])[0]
 
     candidates = [primary_url]
-    hostname = u.hostname
+    hostname = parsed_url.hostname
     if not hostname:
         return candidates
 
-    cur = next((h for h in mn if h and h in hostname), None)
-    alt = next((h for h in mn if h and h not in hostname), None)
-    if cur and alt:
-        alt_query = f"{u.query}&fallback_count=1"
+    current_node = next((node for node in cdn_nodes if node and node in hostname), None)
+    backup_node = next((node for node in cdn_nodes if node and node not in hostname), None)
+    if current_node and backup_node:
+        alt_query = f"{parsed_url.query}&fallback_count=1"
         if fvip:
             alt_host = _CDN_RR_PREFIX_RE.sub(
-                f"rr{fvip}---", hostname.replace(cur, alt, 1)
+                f"rr{fvip}---", hostname.replace(current_node, backup_node, 1)
             )
             candidates.append(
                 urllib.parse.urlunsplit(
-                    (u.scheme, alt_host, u.path, alt_query, u.fragment)
+                    (parsed_url.scheme, alt_host, parsed_url.path, alt_query, parsed_url.fragment)
                 )
             )
-        same_rr = urllib.parse.urlunsplit(
-            (u.scheme, hostname.replace(cur, alt, 1), u.path, alt_query, u.fragment)
+        same_rr_url = urllib.parse.urlunsplit(
+            (
+                parsed_url.scheme,
+                hostname.replace(current_node, backup_node, 1),
+                parsed_url.path,
+                alt_query,
+                parsed_url.fragment,
+            )
         )
-        if same_rr not in candidates:
-            candidates.append(same_rr)
+        if same_rr_url not in candidates:
+            candidates.append(same_rr_url)
     return candidates
 
 
 def _parse_response_headers(
-    hdr_path: str,
+    headers_path: str,
 ) -> tuple[int | None, tuple[int, int, int | None] | None]:
-    if not os.path.exists(hdr_path):
+    if not os.path.exists(headers_path):
         return None, None
-    with open(hdr_path, encoding="latin-1") as f:
-        text = f.read()
-    blocks = [b for b in _HEADER_BLOCK_SPLIT_RE.split(text.strip()) if b.strip()]
-    block = blocks[-1] if blocks else ""
-    status_match = _HTTP_STATUS_RE.match(block)
+    with open(headers_path, encoding="latin-1") as headers_file:
+        text = headers_file.read()
+    # Only inspect the final HTTP response block so prior redirect headers (e.g. 302) are ignored.
+    header_blocks = [
+        block for block in _HEADER_BLOCK_SPLIT_RE.split(text.strip()) if block.strip()
+    ]
+    final_block = header_blocks[-1] if header_blocks else ""
+    status_match = _HTTP_STATUS_RE.match(final_block)
     status = int(status_match.group(1)) if status_match else None
-    matches = _CONTENT_RANGE_RE.findall(block)
+    matches = _CONTENT_RANGE_RE.findall(final_block)
     if not matches:
         return status, None
-    start_s, end_s, total_s = matches[-1]
-    total = None if total_s == "*" else int(total_s)
-    return status, (int(start_s), int(end_s), total)
+    range_start_str, range_end_str, total_str = matches[-1]
+    total = None if total_str == "*" else int(total_str)
+    return status, (int(range_start_str), int(range_end_str), total)
 
 
-def parse_content_range(hdr_path: str) -> tuple[int, int, int | None] | None:
-    return _parse_response_headers(hdr_path)[1]
+def parse_content_range(headers_path: str) -> tuple[int, int, int | None] | None:
+    return _parse_response_headers(headers_path)[1]
 
 
 def _extract_proxy_arg(args: Sequence[str]) -> str | None:
@@ -120,13 +130,14 @@ def download_chunked(
 ) -> bool:
     proxy_args: list[str] = ["--proxy", proxy] if proxy is not None else []
 
+    # Strip range/accept-encoding so curl controls byte ranges and receives unencoded byte spans.
     header_args: list[str] = []
-    for k, v in headers.items():
-        if k.lower() not in {"range", "accept-encoding"}:
-            header_args += ["-H", f"{k}: {v}"]
+    for header_name, header_value in headers.items():
+        if header_name.lower() not in {"range", "accept-encoding"}:
+            header_args += ["-H", f"{header_name}: {header_value}"]
 
     chunk_path = os.path.join(tmpdir, "chunk")
-    hdr_path = os.path.join(tmpdir, "headers")
+    headers_path = os.path.join(tmpdir, "headers")
     curl_prefix = [
         "curl", "-4", "-fLg",
         "--connect-timeout", str(connect_timeout),
@@ -134,7 +145,7 @@ def download_chunked(
     ]
     curl_suffix = [
         *header_args,
-        "-D", hdr_path,
+        "-D", headers_path,
         "-o", chunk_path,
         "--",
         url,
@@ -144,28 +155,28 @@ def download_chunked(
 
     start = 0
     expected_total: int | None = None
-    with open(dest, "wb") as out_f:
+    with open(dest, "wb") as output_file:
         while True:
-            for tmp_path in (hdr_path, chunk_path):
+            for tmp_path in (headers_path, chunk_path):
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(tmp_path)
             end = start + chunk_size - 1
-            res = subprocess.run(
+            curl_result = subprocess.run(
                 [*curl_prefix, "-r", f"{start}-{end}", *curl_suffix],
                 check=False,
             )
-            if res.returncode != 0:
+            if curl_result.returncode != 0:
                 break
 
-            status, content_range = _parse_response_headers(hdr_path)
+            status, content_range = _parse_response_headers(headers_path)
             chunk_len = os.path.getsize(chunk_path) if os.path.exists(chunk_path) else 0
             if chunk_len == 0:
                 if start > 0 and expected_total is None and status in (None, 200, 204):
                     return True
                 break
 
-            with open(chunk_path, "rb") as chunk_f:
-                shutil.copyfileobj(chunk_f, out_f)
+            with open(chunk_path, "rb") as chunk_file:
+                shutil.copyfileobj(chunk_file, output_file)
 
             if content_range is None:
                 # Server ignored Range and returned the full body (HTTP 200)
@@ -173,21 +184,21 @@ def download_chunked(
                     return True
                 break
 
-            cr_start, cr_end, total = content_range
+            range_start, range_end, total = content_range
             if (
                 (status is not None and status != 206)
-                or cr_start != start
-                or cr_end < cr_start
-                or chunk_len != cr_end - cr_start + 1
-                or (total is not None and cr_end >= total)
+                or range_start != start
+                or range_end < range_start
+                or chunk_len != range_end - range_start + 1
+                or (total is not None and range_end >= total)
                 or (expected_total is not None and total != expected_total)
             ):
                 break
             if total is not None:
                 expected_total = total
-                if cr_end + 1 == total:
+                if range_end + 1 == total:
                     return True
-                start = cr_end + 1
+                start = range_end + 1
             else:
                 if chunk_len < chunk_size:
                     return True
@@ -202,12 +213,12 @@ def _package_track_audio(
     tmp_audio: str,
     base_dir: str,
     video_url: str,
-    meta: TrackMetadata,
+    metadata: TrackMetadata,
     decision: EncodingDecision,
     output_format: str,
 ) -> str | None:
-    folder_artist = sanitize(meta.artist, "Unknown Artist")
-    file_title = sanitize(meta.title, "Unknown Title")
+    folder_artist = sanitize_path_component(metadata.artist, "Unknown Artist")
+    file_title = sanitize_path_component(metadata.title, "Unknown Title")
     target_dir = os.path.join(base_dir, folder_artist)
     target_existed = os.path.lexists(target_dir)
     try:
@@ -228,14 +239,15 @@ def _package_track_audio(
                     tmp_audio,
                     staged_dest,
                     copy_stream=decision.copy_stream,
-                    title=meta.title,
-                    artist=meta.artist,
-                    album=meta.album,
+                    title=metadata.title,
+                    artist=metadata.artist,
+                    album=metadata.album,
                     output_format=output_format,
                     bitrate=decision.target_bitrate or None,
                 ),
             )
         except BaseException:
+            # Remove a newly created artist folder if packaging fails or is interrupted before replacing the output.
             if not target_existed:
                 with contextlib.suppress(OSError):
                     os.rmdir(target_dir)
@@ -280,7 +292,7 @@ def download_track(
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_audio = os.path.join(tmpdir, "audio")
-        for url in build_candidates(info["url"]):
+        for url in build_cdn_candidates(info["url"]):
             host = urllib.parse.urlsplit(url).hostname
             print(f"Trying {host}...")
             if download_chunked(
@@ -304,16 +316,16 @@ def download_track(
             decision = plan.decision
 
         defaults = extract_default_metadata(info, sticky_artist, sticky_album)
-        meta = metadata_prompter(defaults)
+        metadata = metadata_prompter(defaults)
         out_file = _package_track_audio(
             tmp_audio,
             base_dir,
             video_url,
-            meta,
+            metadata,
             decision,
             config.output_format,
         )
         if out_file is None:
             return TrackResult(sticky_artist, sticky_album, False)
         print(f"Saved: {out_file}")
-        return TrackResult(meta.artist, meta.album, True)
+        return TrackResult(metadata.artist, metadata.album, True)

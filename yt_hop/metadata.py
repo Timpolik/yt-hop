@@ -6,6 +6,7 @@ from typing import Any
 _ = readline  # mark side-effect import as used
 
 _INVALID_FILENAME_RE = re.compile(r'[\\/:*?"<>|]')
+# Possessive *+ trims leading dots/whitespace in linear time without backtracking.
 _TRIMMED_FILENAME_RE = re.compile(r"\A[\s.]*+(.*[^\s.])", re.DOTALL)
 
 
@@ -16,7 +17,7 @@ class TrackMetadata:
     album: str
 
 
-def sanitize(name: str, fallback: str) -> str:
+def sanitize_path_component(name: str, fallback: str) -> str:
     cleaned = _INVALID_FILENAME_RE.sub("_", name)
     match = _TRIMMED_FILENAME_RE.match(cleaned)
     return match.group(1) if match else fallback
@@ -24,8 +25,8 @@ def sanitize(name: str, fallback: str) -> str:
 
 def prompt_field(label: str, default: str) -> str:
     hint = f" [{default}]" if default else ""
-    val = input(f"{label}{hint}: ").strip()
-    return "" if val == "-" else (val or default)
+    entered = input(f"{label}{hint}: ").strip()
+    return "" if entered == "-" else (entered or default)
 
 
 def extract_default_metadata(
