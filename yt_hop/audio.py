@@ -1,10 +1,7 @@
 import contextlib
 import errno
-import json
 import math
 import os
-import re
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -17,6 +14,11 @@ from yt_hop.config import (
     DEFAULT_OUTPUT_FORMAT,
     parse_bitrate_kbps,
 )
+from yt_hop.probe import (
+    probe_audio_channels,
+    probe_audio_stream,
+    safe_ffmpeg_path,
+)
 
 _DEFAULT_TRANSCODE_BITRATES: dict[str, str] = {
     "m4a": "128k",
@@ -28,50 +30,6 @@ OPUS_MAX_KBPS_PER_CHANNEL = 256
 _OPUS_MAX_CHANNELS = 8
 _UNSET: Any = object()
 
-_FFMPEG_LINE_SPLIT_RE = re.compile(r"\r?\n")
-_FFMPEG_STREAM_RE = re.compile(
-    r"^\s*Stream #\d+:\d+(?:\[[^\]]*\])?(?:\([^)]*\))?(?:,[^:\r\n]*)?:\s*(Video|Audio):\s*(.+)$"
-)
-_FFMPEG_DURATION_RE = re.compile(
-    r"^\s*Duration:[^\r\n]*,\s*bitrate:\s*(\d+)\s*kb/s\b"
-)
-_FFMPEG_BITRATE_RE = re.compile(r"\b(\d+)\s*kb/s\b")
-_FFMPEG_CHANNEL_LAYOUTS: dict[str, int] = {
-    "mono": 1,
-    "stereo": 2,
-    "binaural": 2,
-    "downmix": 2,
-    "2.1": 3,
-    "3.0": 3,
-    "3.1": 4,
-    "4.0": 4,
-    "quad": 4,
-    "4.1": 5,
-    "5.0": 5,
-    "5.1": 6,
-    "6.0": 6,
-    "hexagonal": 6,
-    "6.1": 7,
-    "7.0": 7,
-    "7.1": 8,
-    "octagonal": 8,
-    "cube": 8,
-    "hexadecagonal": 16,
-    "22.2": 24,
-}
-_FFMPEG_TRAILING_PARENS_RE = re.compile(r"(?:\s*\([^)]*\))+$")
-_FFMPEG_CHANNELS_COUNT_RE = re.compile(r"(\d+)\s*channels?")
-_FFMPEG_IMMERSIVE_LAYOUT_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
-_FFMPEG_AMBISONIC_LAYOUT_RE = re.compile(r"ambisonic\s+(\d+)(?:\+(.+))?")
-
-
-@dataclass(frozen=True)
-class _FfmpegProbeInfo:
-    has_video: bool = False
-    audio_bitrate_kbps: float | None = None
-    container_bitrate_kbps: float | None = None
-    audio_channels: int | None = None
-
 
 @dataclass(frozen=True)
 class EncodingDecision:
@@ -79,6 +37,18 @@ class EncodingDecision:
     output_format: str
     target_bitrate: str
     reason: str
+
+
+@dataclass(frozen=True)
+class EncodingPlan:
+    info: dict[str, Any]
+    output_format: str
+    audio_bitrate: str
+    source_kbps: float | None
+    audio_channels: int | None
+    needs_bitrate_probe: bool
+    needs_channel_probe: bool
+    decision: EncodingDecision | None = None
 
 
 def is_aac_stream(info: dict[str, Any]) -> bool:
@@ -113,183 +83,6 @@ def extract_source_bitrate_kbps(info: dict[str, Any]) -> float | None:
 def extract_audio_channels(info: dict[str, Any]) -> int | None:
     val = info.get("audio_channels")
     return val if isinstance(val, int) and not isinstance(val, bool) and val >= 1 else None
-
-
-def _safe_ffmpeg_path(path: str) -> str:
-    if not os.path.isabs(path) and (
-        path.startswith("-") or ":" in path.split(os.sep, 1)[0]
-    ):
-        return os.path.join(".", path)
-    return path
-
-
-def _run_ffprobe_json(
-    safe_path: str, extra_args: Sequence[str]
-) -> dict[str, Any] | None:
-    ffprobe_bin = shutil.which("ffprobe")
-    if not ffprobe_bin:
-        return None
-    try:
-        res = subprocess.run(
-            [ffprobe_bin, "-v", "error", *extra_args, "-of", "json", safe_path],
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout:
-            data = json.loads(res.stdout)
-            if isinstance(data, dict):
-                return data
-    except (OSError, json.JSONDecodeError):
-        pass
-    return None
-
-
-def _run_ffmpeg_stderr(safe_path: str) -> str:
-    try:
-        res = subprocess.run(
-            ["ffmpeg", "-nostdin", "-hide_banner", "-i", safe_path],
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        return res.stderr or ""
-    except OSError:
-        return ""
-
-
-def _parse_ffmpeg_channel_token(token: str) -> int | None:
-    if token in _FFMPEG_CHANNEL_LAYOUTS:
-        return _FFMPEG_CHANNEL_LAYOUTS[token]
-    if ch_match := _FFMPEG_CHANNELS_COUNT_RE.fullmatch(token):
-        if (channels := int(ch_match.group(1))) >= 1:
-            return channels
-    if imm_match := _FFMPEG_IMMERSIVE_LAYOUT_RE.fullmatch(token):
-        channels = sum(int(group) for group in imm_match.groups())
-        if channels >= 1:
-            return channels
-    return None
-
-
-def _parse_ffmpeg_audio_channels(details: str) -> int | None:
-    parts = details.split(",")
-    fields = parts[1:] if len(parts) > 1 else parts
-    for raw_part in fields:
-        token = _FFMPEG_TRAILING_PARENS_RE.sub("", raw_part.strip().lower())
-        if (channels := _parse_ffmpeg_channel_token(token)) is not None:
-            return channels
-        if ambi_match := _FFMPEG_AMBISONIC_LAYOUT_RE.fullmatch(token):
-            order = int(ambi_match.group(1))
-            base = (order + 1) ** 2
-            extra_token = ambi_match.group(2)
-            if extra_token is None:
-                return base
-            if (extra := _parse_ffmpeg_channel_token(extra_token.strip())) is not None:
-                return base + extra
-    return None
-
-
-def _parse_ffmpeg_probe(stderr: str) -> _FfmpegProbeInfo:
-    has_video = False
-    audio_bitrate_kbps: float | None = None
-    container_bitrate_kbps: float | None = None
-    audio_channels: int | None = None
-    first_audio_seen = False
-    metadata_indent: int | None = None
-
-    for line in _FFMPEG_LINE_SPLIT_RE.split(stderr):
-        stripped = line.lstrip(" ")
-        indent = len(line) - len(stripped)
-        if metadata_indent is not None:
-            if not stripped or indent > metadata_indent:
-                continue
-            metadata_indent = None
-        if stripped.rstrip() == "Metadata:":
-            metadata_indent = indent
-            continue
-
-        if stream_match := _FFMPEG_STREAM_RE.match(line):
-            kind, details = stream_match.group(1), stream_match.group(2)
-            if kind == "Video":
-                has_video = True
-            elif not first_audio_seen:
-                first_audio_seen = True
-                if br_match := _FFMPEG_BITRATE_RE.search(details):
-                    if (kbps := float(br_match.group(1))) > 0:
-                        audio_bitrate_kbps = kbps
-                audio_channels = _parse_ffmpeg_audio_channels(details)
-        elif container_bitrate_kbps is None and (
-            dur_match := _FFMPEG_DURATION_RE.match(line)
-        ):
-            if (kbps := float(dur_match.group(1))) > 0:
-                container_bitrate_kbps = kbps
-
-    return _FfmpegProbeInfo(
-        has_video=has_video,
-        audio_bitrate_kbps=audio_bitrate_kbps,
-        container_bitrate_kbps=container_bitrate_kbps,
-        audio_channels=audio_channels,
-    )
-
-
-def probe_audio_bitrate(path: str) -> float | None:
-    """Probe actual audio bitrate in kbps from a downloaded file."""
-    safe_path = _safe_ffmpeg_path(path)
-    data = _run_ffprobe_json(
-        safe_path, ("-show_entries", "stream=codec_type,bit_rate:format=bit_rate")
-    )
-    if data:
-        candidates: list[Any] = []
-        streams = data.get("streams")
-        has_video = False
-        if isinstance(streams, list):
-            audio_added = False
-            for stream in streams:
-                if not isinstance(stream, dict):
-                    continue
-                codec_type = stream.get("codec_type")
-                if codec_type == "video":
-                    has_video = True
-                elif not audio_added and codec_type in (None, "audio"):
-                    candidates.append(stream.get("bit_rate"))
-                    audio_added = True
-        fmt = data.get("format")
-        if not has_video and isinstance(fmt, dict):
-            candidates.append(fmt.get("bit_rate"))
-        for raw_rate in candidates:
-            if raw_rate is None:
-                continue
-            try:
-                bps = float(raw_rate)
-            except (ValueError, TypeError):
-                continue
-            if math.isfinite(bps) and bps > 0:
-                return bps / 1000.0
-
-    probe = _parse_ffmpeg_probe(_run_ffmpeg_stderr(safe_path))
-    if probe.audio_bitrate_kbps is not None:
-        return probe.audio_bitrate_kbps
-    if not probe.has_video:
-        return probe.container_bitrate_kbps
-    return None
-
-
-def probe_audio_channels(path: str) -> int | None:
-    """Probe audio channel count from a downloaded file."""
-    safe_path = _safe_ffmpeg_path(path)
-    data = _run_ffprobe_json(
-        safe_path, ("-select_streams", "a:0", "-show_entries", "stream=channels")
-    )
-    if data:
-        streams = data.get("streams")
-        if isinstance(streams, list) and streams and isinstance(streams[0], dict):
-            channels = streams[0].get("channels")
-            if isinstance(channels, int) and not isinstance(channels, bool) and channels >= 1:
-                return channels
-
-    return _parse_ffmpeg_probe(_run_ffmpeg_stderr(safe_path)).audio_channels
 
 
 def exceeds_target_bitrate(
@@ -366,6 +159,91 @@ def decide_encoding(
     )
 
 
+def prepare_encoding_plan(
+    info: dict[str, Any],
+    output_format: str = DEFAULT_OUTPUT_FORMAT,
+    audio_bitrate: str = DEFAULT_AUDIO_BITRATE,
+) -> EncodingPlan:
+    """Decide encoding upfront from stream metadata, or defer probing until download completes."""
+    source_kbps = extract_source_bitrate_kbps(info)
+    audio_channels = extract_audio_channels(info)
+    target_kbps = parse_bitrate_kbps(audio_bitrate)
+    matches_format = stream_matches_format(info, output_format)
+    needs_bitrate_probe = (
+        source_kbps is None
+        and matches_format
+        and target_kbps is not None
+    )
+    will_reencode = not matches_format or exceeds_target_bitrate(
+        source_kbps, target_kbps
+    )
+    needs_channel_probe = (
+        output_format == "opus"
+        and audio_channels is None
+        and target_kbps is not None
+        and target_kbps > OPUS_MAX_KBPS_PER_CHANNEL
+        and (will_reencode or needs_bitrate_probe)
+    )
+    decision: EncodingDecision | None = None
+    if not (needs_bitrate_probe or needs_channel_probe):
+        decision = decide_encoding(
+            info,
+            output_format,
+            audio_bitrate,
+            source_kbps=source_kbps,
+            audio_channels=audio_channels,
+        )
+    return EncodingPlan(
+        info=info,
+        output_format=output_format,
+        audio_bitrate=audio_bitrate,
+        source_kbps=source_kbps,
+        audio_channels=audio_channels,
+        needs_bitrate_probe=needs_bitrate_probe,
+        needs_channel_probe=needs_channel_probe,
+        decision=decision,
+    )
+
+
+def resolve_encoding_plan(
+    plan: EncodingPlan, audio_path: str
+) -> tuple[EncodingDecision, float | None]:
+    """Finalize a deferred EncodingPlan by probing the downloaded file when needed."""
+    if plan.decision is not None:
+        return plan.decision, plan.source_kbps
+
+    source_kbps = plan.source_kbps
+    audio_channels = plan.audio_channels
+    if plan.needs_bitrate_probe:
+        probed = probe_audio_stream(
+            audio_path, need_bitrate=True, need_channels=False
+        )
+        source_kbps = probed.bitrate_kbps
+        if audio_channels is None:
+            audio_channels = probed.channels
+
+    target_kbps = parse_bitrate_kbps(plan.audio_bitrate)
+    matches_format = stream_matches_format(plan.info, plan.output_format)
+    if (
+        plan.needs_channel_probe
+        and audio_channels is None
+        and (
+            not matches_format
+            or exceeds_target_bitrate(source_kbps, target_kbps)
+        )
+    ):
+        audio_channels = probe_audio_channels(audio_path)
+
+    decision = decide_encoding(
+        plan.info,
+        plan.output_format,
+        plan.audio_bitrate,
+        source_kbps=source_kbps,
+        audio_channels=audio_channels,
+    )
+    return decision, source_kbps
+
+
 def build_ffmpeg_cmd(
     src: str,
     dest: str,
@@ -379,7 +257,7 @@ def build_ffmpeg_cmd(
 ) -> list[str]:
     cmd = [
         "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "warning",
-        "-i", _safe_ffmpeg_path(src), "-vn",
+        "-i", safe_ffmpeg_path(src), "-vn",
     ]
     if copy_stream:
         cmd += ["-c:a", "copy"]
@@ -399,7 +277,7 @@ def build_ffmpeg_cmd(
     for key, val in (("title", title), ("artist", artist), ("album", album)):
         if val:
             cmd += ["-metadata", f"{key}={val}"]
-    cmd.append(_safe_ffmpeg_path(dest))
+    cmd.append(safe_ffmpeg_path(dest))
     return cmd
 
 

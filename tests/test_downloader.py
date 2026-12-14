@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from yt_hop import downloader
 from yt_hop.config import Config
+from yt_hop.probe import AudioProbeResult
 
 _STREAM_URL = "https://rr1---sn-aaa.googlevideo.com/v"
 _WATCH_URL = "https://www.youtube.com/watch?v=ok"
@@ -405,10 +406,10 @@ class DownloadTrackTests(unittest.TestCase):
                 res, out, _, mocks = _run_download_track(
                     info,
                     config_kwargs={"output_format": "opus", "audio_bitrate": req_rate},
-                    extra_patches={"yt_hop.downloader.probe_audio_channels": probed_ch},
+                    extra_patches={"yt_hop.audio.probe_audio_channels": probed_ch},
                 )
                 self.assertTrue(res.succeeded)
-                mocks["yt_hop.downloader.probe_audio_channels"].assert_called_once()
+                mocks["yt_hop.audio.probe_audio_channels"].assert_called_once()
                 cmd = mocks["ffmpeg"].call_args.args[0]
                 self.assertEqual(_flag_val(cmd, "-c:a"), "libopus")
                 self.assertEqual(_flag_val(cmd, "-b:a"), exp_rate)
@@ -441,14 +442,16 @@ class DownloadTrackTests(unittest.TestCase):
                     "connect_timeout": 5,
                     "chunk_size_mib": 4,
                 },
-                extra_patches={"yt_hop.downloader.probe_audio_bitrate": 256.0},
+                extra_patches={
+                    "yt_hop.audio.probe_audio_stream": AudioProbeResult(bitrate_kbps=256.0)
+                },
                 output_dir=out_dir,
             )
             self.assertEqual(res, downloader.TrackResult("Artist", "Album", True))
             self.assertEqual(mocks["fetch"].call_args.kwargs["output_format"], "m4a")
             self.assertEqual(mocks["download"].call_args.kwargs["chunk_size"], 4 << 20)
             self.assertEqual(mocks["download"].call_args.kwargs["connect_timeout"], 5)
-            mocks["yt_hop.downloader.probe_audio_bitrate"].assert_called_once()
+            mocks["yt_hop.audio.probe_audio_stream"].assert_called_once()
             cmd = mocks["ffmpeg"].call_args.args[0]
             self.assertEqual(_flag_val(cmd, "-c:a"), "aac")
             self.assertEqual(_flag_val(cmd, "-b:a"), "96k")

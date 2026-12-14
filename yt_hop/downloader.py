@@ -11,24 +11,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from yt_hop.audio import (
-    OPUS_MAX_KBPS_PER_CHANNEL,
-    EncodingDecision,
     build_ffmpeg_cmd,
-    decide_encoding,
-    exceeds_target_bitrate,
-    extract_audio_channels,
-    extract_source_bitrate_kbps,
     format_audio_status,
-    probe_audio_bitrate,
-    probe_audio_channels,
+    prepare_encoding_plan,
+    resolve_encoding_plan,
     run_ffmpeg_atomic,
-    stream_matches_format,
 )
 from yt_hop.config import (
     DEFAULT_CHUNK_SIZE_MIB,
     DEFAULT_CONNECT_TIMEOUT,
     Config,
-    parse_bitrate_kbps,
 )
 from yt_hop.deps import iter_cli_flag_values
 from yt_hop.extract import fetch_track_info
@@ -220,35 +212,9 @@ def download_track(
 
     headers: dict[str, str] = info.get("http_headers") or {}
     acodec = info.get("acodec") or "unknown"
-    source_kbps = extract_source_bitrate_kbps(info)
-    audio_channels = extract_audio_channels(info)
-    target_kbps = parse_bitrate_kbps(config.audio_bitrate)
-    matches_format = stream_matches_format(info, config.output_format)
-    needs_bitrate_probe = (
-        source_kbps is None
-        and matches_format
-        and target_kbps is not None
-    )
-    will_reencode = not matches_format or exceeds_target_bitrate(
-        source_kbps, target_kbps
-    )
-    needs_channel_probe = (
-        config.output_format == "opus"
-        and audio_channels is None
-        and target_kbps is not None
-        and target_kbps > OPUS_MAX_KBPS_PER_CHANNEL
-        and (will_reencode or needs_bitrate_probe)
-    )
-    decision: EncodingDecision | None = None
-    if not (needs_bitrate_probe or needs_channel_probe):
-        decision = decide_encoding(
-            info,
-            config.output_format,
-            config.audio_bitrate,
-            source_kbps=source_kbps,
-            audio_channels=audio_channels,
-        )
-        print(format_audio_status(acodec, source_kbps, decision))
+    plan = prepare_encoding_plan(info, config.output_format, config.audio_bitrate)
+    if plan.decision is not None:
+        print(format_audio_status(acodec, plan.source_kbps, plan.decision))
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_audio = os.path.join(tmpdir, "audio")
@@ -269,21 +235,11 @@ def download_track(
             print(f"ERROR: All hosts failed for {video_url}", file=sys.stderr)
             return TrackResult(sticky_artist, sticky_album, False)
 
-        if decision is None:
-            if needs_bitrate_probe:
-                source_kbps = probe_audio_bitrate(tmp_audio)
-            if needs_channel_probe and (
-                not matches_format or exceeds_target_bitrate(source_kbps, target_kbps)
-            ):
-                audio_channels = probe_audio_channels(tmp_audio)
-            decision = decide_encoding(
-                info,
-                config.output_format,
-                config.audio_bitrate,
-                source_kbps=source_kbps,
-                audio_channels=audio_channels,
-            )
+        if plan.decision is None:
+            decision, source_kbps = resolve_encoding_plan(plan, tmp_audio)
             print(format_audio_status(acodec, source_kbps, decision))
+        else:
+            decision = plan.decision
 
         defaults = extract_default_metadata(info, sticky_artist, sticky_album)
         meta = metadata_prompter(defaults)
