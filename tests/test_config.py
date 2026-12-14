@@ -1,8 +1,8 @@
 import os
-from pathlib import Path
 import tempfile
 import tomllib
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from yt_hop.config import (

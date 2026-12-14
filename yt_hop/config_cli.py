@@ -238,8 +238,38 @@ def _parse_set_value_tokens(
     return False, kept, config_path
 
 
+def _run_config_set(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    config_argv: Sequence[str],
+) -> int:
+    config_path = args.config_path
+    after_sep = _set_value_after_separator(config_argv, len(args.value))
+    spec = CONFIG_SPECS_BY_NAME[args.key]
+    try:
+        if after_sep:
+            value_tokens = list(args.value)
+        else:
+            show_help, value_tokens, config_path = _parse_set_value_tokens(
+                args.value, config_path
+            )
+            if show_help:
+                _, help_rc = _parse_args(parser, ["set", "--help"])
+                return help_rc
+        parsed_val = parse_config_cli_value(args.key, value_tokens)
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    path, saved_val = save_config_value(
+        args.key, parsed_val, config_path=config_path
+    )
+    print(f"Set {args.key} = {spec.format_list(saved_val)} in {path}")
+    return 0
+
+
 def run_config_command(config_argv: Sequence[str]) -> int:
-    args, rc = _parse_args(build_config_parser(), config_argv)
+    parser = build_config_parser()
+    args, rc = _parse_args(parser, config_argv)
     if args is None:
         return rc
 
@@ -255,29 +285,7 @@ def run_config_command(config_argv: Sequence[str]) -> int:
             print(format_config_value(args.key, val))
             return 0
         if action == "set":
-            after_sep = _set_value_after_separator(config_argv, len(args.value))
-            spec = CONFIG_SPECS_BY_NAME[args.key]
-            try:
-                if after_sep:
-                    value_tokens = list(args.value)
-                else:
-                    show_help, value_tokens, config_path = _parse_set_value_tokens(
-                        args.value, config_path
-                    )
-                    if show_help:
-                        _, help_rc = _parse_args(
-                            build_config_parser(), ["set", "--help"]
-                        )
-                        return help_rc
-                parsed_val = parse_config_cli_value(args.key, value_tokens)
-            except ConfigError as exc:
-                print(f"Error: {exc}", file=sys.stderr)
-                return 2
-            path, saved_val = save_config_value(
-                args.key, parsed_val, config_path=config_path
-            )
-            print(f"Set {args.key} = {spec.format_list(saved_val)} in {path}")
-            return 0
+            return _run_config_set(parser, args, config_argv)
         spec = CONFIG_SPECS_BY_NAME[args.key]
         path, removed = unset_config_value(args.key, config_path=config_path)
         default_display = spec.format_list(spec.default)

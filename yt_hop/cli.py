@@ -9,6 +9,7 @@ from pathlib import Path
 from yt_hop import __version__
 from yt_hop.config import (
     SUPPORTED_OUTPUT_FORMATS,
+    Config,
     ConfigError,
     load_config,
     validate_overrides,
@@ -139,6 +140,69 @@ def _validate_output_dir_path(path: Path) -> None:
         return
 
 
+def _load_validated_config(args: argparse.Namespace) -> tuple[Config | None, int]:
+    raw_overrides = {
+        "output_dir": args.output_dir,
+        "output_format": args.output_format,
+        "audio_bitrate": args.audio_bitrate,
+        "cookies_from_browser": args.cookies_from_browser,
+    }
+    try:
+        cli_overrides = validate_overrides(raw_overrides)
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return None, 2
+
+    try:
+        config = load_config(args.config_path, overrides=cli_overrides).config
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return None, 1
+
+    output_dir_path = config.output_dir_path
+    try:
+        _validate_output_dir_path(output_dir_path)
+    except NotADirectoryError:
+        print(
+            f"Error: Output directory path is not a directory: {output_dir_path}",
+            file=sys.stderr,
+        )
+        return None, 1
+    except OSError as exc:
+        print(
+            f"Error: Cannot access output directory {output_dir_path}: {exc}",
+            file=sys.stderr,
+        )
+        return None, 1
+
+    return config, 0
+
+
+def _run_downloads(
+    urls: Sequence[str],
+    yt_dlp_cmd: Sequence[str],
+    config: Config,
+) -> int:
+    sticky_artist = ""
+    sticky_album = ""
+    succeeded = 0
+    for idx, url in enumerate(urls, 1):
+        if len(urls) > 1:
+            print(f"\n--- Track {idx}/{len(urls)} ---")
+        result = download_track(
+            url,
+            sticky_artist,
+            sticky_album,
+            yt_dlp_cmd=yt_dlp_cmd,
+            config=config,
+        )
+        sticky_artist = result.artist
+        sticky_album = result.album
+        if result.succeeded:
+            succeeded += 1
+    return 1 if urls and succeeded == 0 else 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
@@ -151,42 +215,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         except SystemExit as exc:
             return exc.code if isinstance(exc.code, int) else 0
 
-        raw_overrides = {
-            "output_dir": args.output_dir,
-            "output_format": args.output_format,
-            "audio_bitrate": args.audio_bitrate,
-            "cookies_from_browser": args.cookies_from_browser,
-        }
-        try:
-            cli_overrides = validate_overrides(raw_overrides)
-        except ConfigError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 2
-
-        try:
-            loaded_config = load_config(
-                args.config_path, overrides=cli_overrides
-            )
-        except ConfigError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
-
-        config = loaded_config.config
-        output_dir_path = config.output_dir_path
-        try:
-            _validate_output_dir_path(output_dir_path)
-        except NotADirectoryError:
-            print(
-                f"Error: Output directory path is not a directory: {output_dir_path}",
-                file=sys.stderr,
-            )
-            return 1
-        except OSError as exc:
-            print(
-                f"Error: Cannot access output directory {output_dir_path}: {exc}",
-                file=sys.stderr,
-            )
-            return 1
+        config, config_rc = _load_validated_config(args)
+        if config is None:
+            return config_rc
 
         required_tools = (
             tuple(tool for tool in DOWNLOAD_TOOLS if tool != "js-runtime")
@@ -218,24 +249,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             urls = [input_url]
 
-        sticky_artist = ""
-        sticky_album = ""
-        succeeded = 0
-        for idx, url in enumerate(urls, 1):
-            if len(urls) > 1:
-                print(f"\n--- Track {idx}/{len(urls)} ---")
-            result = download_track(
-                url,
-                sticky_artist,
-                sticky_album,
-                yt_dlp_cmd=yt_dlp_cmd,
-                config=config,
-            )
-            sticky_artist = result.artist
-            sticky_album = result.album
-            if result.succeeded:
-                succeeded += 1
-        return 1 if urls and succeeded == 0 else 0
+        return _run_downloads(urls, yt_dlp_cmd, config)
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.", file=sys.stderr)
         return 130
