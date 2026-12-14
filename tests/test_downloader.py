@@ -85,6 +85,19 @@ class DownloaderHelperTests(unittest.TestCase):
         self.assertIn("rr3---sn-bbb.googlevideo.com", candidates[2])
         self.assertIn("fallback_count=1", candidates[2])
 
+    def test_build_cdn_candidates_ignores_non_ascii_digit_fvip(self) -> None:
+        for bad_fvip in (r"\1", "5/evil", "²", "abc"):
+            with self.subTest(fvip=bad_fvip):
+                primary = (
+                    "https://rr3---sn-aaa.googlevideo.com/videoplayback"
+                    f"?expire=123&mn=sn-aaa,sn-bbb&fvip={bad_fvip}"
+                )
+                candidates = downloader.build_cdn_candidates(primary)
+                self.assertEqual(len(candidates), 2)
+                self.assertEqual(candidates[0], primary)
+                self.assertIn("rr3---sn-bbb.googlevideo.com", candidates[1])
+                self.assertIn("fallback_count=1", candidates[1])
+
     def test_parse_content_range_handles_last_header_and_unknown_total(self) -> None:
         cases = (
             ("HTTP/1.1 302 Found\r\n\r\nHTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-99/250\r\n", (0, 99, 250)),

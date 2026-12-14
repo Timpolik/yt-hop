@@ -63,7 +63,7 @@ def build_cdn_candidates(primary_url: str) -> list[str]:
     backup_node = next((node for node in cdn_nodes if node and node not in hostname), None)
     if current_node and backup_node:
         alt_query = f"{parsed_url.query}&fallback_count=1"
-        if fvip:
+        if fvip.isascii() and fvip.isdigit():
             alt_host = _CDN_RR_PREFIX_RE.sub(
                 f"rr{fvip}---", hostname.replace(current_node, backup_node, 1)
             )
