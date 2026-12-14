@@ -18,7 +18,7 @@ class TrackMetadata:
 
 
 def sanitize_path_component(name: str, fallback: str) -> str:
-    cleaned = _INVALID_FILENAME_RE.sub("_", name)
+    cleaned = _INVALID_FILENAME_RE.sub("_", name.replace("\x00", ""))
     match = _TRIMMED_FILENAME_RE.match(cleaned)
     return match.group(1) if match else fallback
 

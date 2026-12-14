@@ -83,6 +83,18 @@ class AudioCodecAndEncodingTests(unittest.TestCase):
         self.assertIn("+faststart", transcode_cmd)
         self.assertNotIn("-metadata", transcode_cmd)
 
+        nul_cmd = audio.build_ffmpeg_cmd(
+            "/tmp/in",
+            "/tmp/out.m4a",
+            copy_stream=True,
+            title="Song\x00Name",
+            artist="\x00",
+            album="LP\x001",
+        )
+        self.assertIn("title=SongName", nul_cmd)
+        self.assertIn("album=LP1", nul_cmd)
+        self.assertFalse(any(arg.startswith("artist=") for arg in nul_cmd))
+
     def test_build_ffmpeg_cmd_for_mp3_and_opus(self) -> None:
         mp3_cmd = audio.build_ffmpeg_cmd(
             "/tmp/in", "/tmp/out.mp3", copy_stream=False, output_format="mp3", bitrate="320k", title="Song"

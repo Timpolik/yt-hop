@@ -27,6 +27,8 @@ class MetadataTests(unittest.TestCase):
             ("preserves_internal_newline", "Line1\nLine2", "Line1\nLine2"),
             ("replaces_invalid_chars_before_trimming", " . / . ", "_"),
             ("invalid_char_inside_dots", "..|..", "_"),
+            ("strips_embedded_nul_bytes", "Song\x00Name", "SongName"),
+            ("nul_bytes_only_fallback", " . \x00 . ", "Fallback"),
         )
         for label, raw, expected in cases:
             with self.subTest(case=label):

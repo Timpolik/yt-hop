@@ -279,8 +279,9 @@ def build_ffmpeg_cmd(
         # Move the MP4 moov atom to the front for immediate playback.
         cmd += ["-movflags", "+faststart"]
     for key, val in (("title", title), ("artist", artist), ("album", album)):
-        if val:
-            cmd += ["-metadata", f"{key}={val}"]
+        clean_val = val.replace("\x00", "")
+        if clean_val:
+            cmd += ["-metadata", f"{key}={clean_val}"]
     cmd.append(safe_ffmpeg_path(dest))
     return cmd
 
