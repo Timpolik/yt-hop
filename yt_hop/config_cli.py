@@ -42,12 +42,12 @@ def format_config_list(loaded: LoadedConfig) -> str:
         spec.name: spec.format_list(loaded.config.get_value(spec.name))
         for spec in CONFIG_SPECS
     }
-    val_width = max(len(val) for val in rendered_values.values())
+    value_width = max(len(value) for value in rendered_values.values())
     for spec in CONFIG_SPECS:
-        val_str = rendered_values[spec.name]
+        formatted_value = rendered_values[spec.name]
         source = loaded.source_for(spec.name)
         lines.append(
-            f"{spec.name:<{key_width}}  = {val_str:<{val_width}}  [{source}]"
+            f"{spec.name:<{key_width}}  = {formatted_value:<{value_width}}  [{source}]"
         )
         lines.append(f"  {spec.description}")
     return "\n".join(lines)
@@ -97,6 +97,7 @@ def build_config_parser() -> argparse.ArgumentParser:
             epilog=keys_help,
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
+        # SUPPRESS keeps subparser --config from overwriting a leading 'yt-hop --config PATH config ...' value.
         add_config_arg(sub, default=argparse.SUPPRESS)
         if key_verb:
             sub.add_argument(
@@ -151,22 +152,22 @@ def split_config_invocation(argv: Sequence[str]) -> tuple[bool, list[str]]:
     leading_config: list[str] = []
     idx = 0
     while idx < len(tokens):
-        tok = tokens[idx]
-        if tok == "--":
+        token = tokens[idx]
+        if token == "--":
             return False, tokens
-        if tok == "--config":
+        if token == "--config":
             if idx + 1 >= len(tokens):
                 return False, tokens
             leading_config.extend(tokens[idx : idx + 2])
             idx += 2
             continue
-        if tok.startswith("--config="):
-            leading_config.append(tok)
+        if token.startswith("--config="):
+            leading_config.append(token)
             idx += 1
             continue
-        if tok.startswith("-"):
+        if token.startswith("-"):
             return False, tokens
-        if tok == "config":
+        if token == "config":
             return True, [*leading_config, *tokens[idx + 1 :]]
         return False, tokens
     return False, tokens
@@ -180,14 +181,14 @@ def _set_value_after_separator(
     prefix_end = len(config_argv) - value_count
     idx = 0
     while idx < prefix_end:
-        tok = config_argv[idx]
-        if tok == "--config":
+        token = config_argv[idx]
+        if token == "--config":
             idx += 2
             continue
-        if tok.startswith("--config="):
+        if token.startswith("--config="):
             idx += 1
             continue
-        if tok == "--":
+        if token == "--":
             return True
         idx += 1
     return False
@@ -213,25 +214,26 @@ def _parse_set_value_tokens(
     config_error = False
     idx = 0
     while idx < len(tokens):
-        tok = tokens[idx]
-        if tok == "--":
+        token = tokens[idx]
+        if token == "--":
             kept.extend(tokens[idx + 1 :])
             break
-        if tok == "--config":
+        if token == "--config":
             if idx + 1 >= len(tokens) or tokens[idx + 1].startswith("-"):
+                # Defer missing-argument errors until after scanning so a trailing -h/--help still displays help.
                 config_error = True
                 idx += 1
             else:
                 config_path = tokens[idx + 1]
                 idx += 2
             continue
-        if tok.startswith("--config="):
-            config_path = tok.split("=", 1)[1]
+        if token.startswith("--config="):
+            config_path = token.split("=", 1)[1]
             idx += 1
             continue
-        if tok in ("-h", "--help"):
+        if token in ("-h", "--help"):
             return True, [], config_path
-        kept.append(tok)
+        kept.append(token)
         idx += 1
     if config_error:
         raise ConfigError("argument --config: expected one argument")
@@ -254,24 +256,24 @@ def _run_config_set(
                 args.value, config_path
             )
             if show_help:
-                _, help_rc = _parse_args(parser, ["set", "--help"])
-                return help_rc
-        parsed_val = parse_config_cli_value(args.key, value_tokens)
+                _, help_exit_code = _parse_args(parser, ["set", "--help"])
+                return help_exit_code
+        parsed_value = parse_config_cli_value(args.key, value_tokens)
     except ConfigError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
-    path, saved_val = save_config_value(
-        args.key, parsed_val, config_path=config_path
+    path, saved_value = save_config_value(
+        args.key, parsed_value, config_path=config_path
     )
-    print(f"Set {args.key} = {spec.format_list(saved_val)} in {path}")
+    print(f"Set {args.key} = {spec.format_list(saved_value)} in {path}")
     return 0
 
 
 def run_config_command(config_argv: Sequence[str]) -> int:
     parser = build_config_parser()
-    args, rc = _parse_args(parser, config_argv)
+    args, exit_code = _parse_args(parser, config_argv)
     if args is None:
-        return rc
+        return exit_code
 
     config_path = args.config_path
     action = args.config_action
@@ -281,8 +283,8 @@ def run_config_command(config_argv: Sequence[str]) -> int:
             print(format_config_list(load_config(config_path)))
             return 0
         if action == "get":
-            val = load_config(config_path).config.get_value(args.key)
-            print(format_config_value(args.key, val))
+            value = load_config(config_path).config.get_value(args.key)
+            print(format_config_value(args.key, value))
             return 0
         if action == "set":
             return _run_config_set(parser, args, config_argv)

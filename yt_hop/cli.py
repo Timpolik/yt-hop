@@ -120,20 +120,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _validate_output_dir_path(path: Path) -> None:
     """Validate that output_dir (or its nearest existing ancestor) is an accessible directory."""
+    # Walk up to the nearest existing ancestor so invalid paths or broken symlinks fail before dependency checks.
     for candidate in (path, *path.parents):
         try:
-            st = os.stat(candidate)
+            path_stat = os.stat(candidate)
         except FileNotFoundError:
             try:
-                lst = os.lstat(candidate)
+                link_stat = os.lstat(candidate)
             except FileNotFoundError:
                 continue
-            if stat.S_ISLNK(lst.st_mode):
+            if stat.S_ISLNK(link_stat.st_mode):
                 raise OSError(
                     errno.ENOENT, "Broken symbolic link", os.fspath(candidate)
                 )
             continue
-        if not stat.S_ISDIR(st.st_mode):
+        if not stat.S_ISDIR(path_stat.st_mode):
             raise NotADirectoryError(
                 errno.ENOTDIR, "Not a directory", os.fspath(candidate)
             )
@@ -215,9 +216,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         except SystemExit as exc:
             return exc.code if isinstance(exc.code, int) else 0
 
-        config, config_rc = _load_validated_config(args)
+        config, config_exit_code = _load_validated_config(args)
         if config is None:
-            return config_rc
+            return config_exit_code
 
         required_tools = (
             tuple(tool for tool in DOWNLOAD_TOOLS if tool != "js-runtime")
