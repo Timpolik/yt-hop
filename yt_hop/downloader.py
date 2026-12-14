@@ -8,9 +8,9 @@ import tempfile
 import urllib.parse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from yt_hop.audio import (
+    EncodingDecision,
     build_ffmpeg_cmd,
     format_audio_status,
     prepare_encoding_plan,
@@ -29,6 +29,15 @@ from yt_hop.metadata import (
     extract_default_metadata,
     prompt_track_metadata,
     sanitize,
+)
+
+
+_CDN_RR_PREFIX_RE = re.compile(r"^rr\d+---")
+_HEADER_BLOCK_SPLIT_RE = re.compile(r"\r?\n\r?\n")
+_HTTP_STATUS_RE = re.compile(r"^HTTP/\S+\s+(\d{3})\b", re.IGNORECASE)
+_CONTENT_RANGE_RE = re.compile(
+    r"^content-range:\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 
@@ -55,8 +64,8 @@ def build_candidates(primary_url: str) -> list[str]:
     if cur and alt:
         alt_query = f"{u.query}&fallback_count=1"
         if fvip:
-            alt_host = re.sub(
-                r"^rr\d+---", f"rr{fvip}---", hostname.replace(cur, alt, 1)
+            alt_host = _CDN_RR_PREFIX_RE.sub(
+                f"rr{fvip}---", hostname.replace(cur, alt, 1)
             )
             candidates.append(
                 urllib.parse.urlunsplit(
@@ -78,13 +87,11 @@ def _parse_response_headers(
         return None, None
     with open(hdr_path, encoding="latin-1") as f:
         text = f.read()
-    blocks = [b for b in re.split(r"\r?\n\r?\n", text.strip()) if b.strip()]
+    blocks = [b for b in _HEADER_BLOCK_SPLIT_RE.split(text.strip()) if b.strip()]
     block = blocks[-1] if blocks else ""
-    status_match = re.match(r"(?i)^HTTP/\S+\s+(\d{3})\b", block)
+    status_match = _HTTP_STATUS_RE.match(block)
     status = int(status_match.group(1)) if status_match else None
-    matches = re.findall(
-        r"(?im)^content-range:\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", block
-    )
+    matches = _CONTENT_RANGE_RE.findall(block)
     if not matches:
         return status, None
     start_s, end_s, total_s = matches[-1]
@@ -121,6 +128,18 @@ def download_chunked(
 
     chunk_path = os.path.join(tmpdir, "chunk")
     hdr_path = os.path.join(tmpdir, "headers")
+    curl_prefix = [
+        "curl", "-4", "-fLg",
+        "--connect-timeout", str(connect_timeout),
+        *proxy_args,
+    ]
+    curl_suffix = [
+        *header_args,
+        "-D", hdr_path,
+        "-o", chunk_path,
+        "--",
+        url,
+    ]
     with contextlib.suppress(FileNotFoundError):
         os.remove(dest)
 
@@ -133,17 +152,7 @@ def download_chunked(
                     os.remove(tmp_path)
             end = start + chunk_size - 1
             res = subprocess.run(
-                [
-                    "curl", "-4", "-fLg",
-                    "--connect-timeout", str(connect_timeout),
-                    *proxy_args,
-                    "-r", f"{start}-{end}",
-                    *header_args,
-                    "-D", hdr_path,
-                    "-o", chunk_path,
-                    "--",
-                    url,
-                ],
+                [*curl_prefix, "-r", f"{start}-{end}", *curl_suffix],
                 check=False,
             )
             if res.returncode != 0:
@@ -188,6 +197,60 @@ def download_chunked(
     with contextlib.suppress(FileNotFoundError):
         os.remove(dest)
     return False
+
+
+def _package_track_audio(
+    tmp_audio: str,
+    base_dir: str,
+    video_url: str,
+    meta: TrackMetadata,
+    decision: EncodingDecision,
+    output_format: str,
+) -> str | None:
+    folder_artist = sanitize(meta.artist, "Unknown Artist")
+    file_title = sanitize(meta.title, "Unknown Title")
+    target_dir = os.path.join(base_dir, folder_artist)
+    target_existed = os.path.lexists(target_dir)
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except OSError as exc:
+        print(
+            f"ERROR: Failed to create output directory {target_dir}: {exc}",
+            file=sys.stderr,
+        )
+        return None
+    out_file = os.path.join(target_dir, f"{file_title}.{output_format}")
+
+    try:
+        try:
+            run_ffmpeg_atomic(
+                out_file,
+                lambda staged_dest: build_ffmpeg_cmd(
+                    tmp_audio,
+                    staged_dest,
+                    copy_stream=decision.copy_stream,
+                    title=meta.title,
+                    artist=meta.artist,
+                    album=meta.album,
+                    output_format=output_format,
+                    bitrate=decision.target_bitrate or None,
+                ),
+            )
+        except BaseException:
+            if not target_existed:
+                with contextlib.suppress(OSError):
+                    os.rmdir(target_dir)
+            raise
+    except subprocess.CalledProcessError:
+        print(f"ERROR: ffmpeg failed for {video_url}", file=sys.stderr)
+        return None
+    except OSError as exc:
+        print(
+            f"ERROR: Failed to write output file {out_file}: {exc}",
+            file=sys.stderr,
+        )
+        return None
+    return out_file
 
 
 def download_track(
@@ -243,49 +306,15 @@ def download_track(
 
         defaults = extract_default_metadata(info, sticky_artist, sticky_album)
         meta = metadata_prompter(defaults)
-
-        folder_artist = sanitize(meta.artist, "Unknown Artist")
-        file_title = sanitize(meta.title, "Unknown Title")
-        target_dir = os.path.join(base_dir, folder_artist)
-        target_existed = os.path.lexists(target_dir)
-        try:
-            os.makedirs(target_dir, exist_ok=True)
-        except OSError as exc:
-            print(
-                f"ERROR: Failed to create output directory {target_dir}: {exc}",
-                file=sys.stderr,
-            )
-            return TrackResult(sticky_artist, sticky_album, False)
-        out_file = os.path.join(target_dir, f"{file_title}.{config.output_format}")
-
-        try:
-            try:
-                run_ffmpeg_atomic(
-                    out_file,
-                    lambda staged_dest: build_ffmpeg_cmd(
-                        tmp_audio,
-                        staged_dest,
-                        copy_stream=decision.copy_stream,
-                        title=meta.title,
-                        artist=meta.artist,
-                        album=meta.album,
-                        output_format=config.output_format,
-                        bitrate=decision.target_bitrate or None,
-                    ),
-                )
-            except BaseException:
-                if not target_existed:
-                    with contextlib.suppress(OSError):
-                        os.rmdir(target_dir)
-                raise
-        except subprocess.CalledProcessError:
-            print(f"ERROR: ffmpeg failed for {video_url}", file=sys.stderr)
-            return TrackResult(sticky_artist, sticky_album, False)
-        except OSError as exc:
-            print(
-                f"ERROR: Failed to write output file {out_file}: {exc}",
-                file=sys.stderr,
-            )
+        out_file = _package_track_audio(
+            tmp_audio,
+            base_dir,
+            video_url,
+            meta,
+            decision,
+            config.output_format,
+        )
+        if out_file is None:
             return TrackResult(sticky_artist, sticky_album, False)
         print(f"Saved: {out_file}")
         return TrackResult(meta.artist, meta.album, True)
