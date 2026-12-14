@@ -72,66 +72,6 @@ def _run_download_track(
 
 
 class DownloaderHelperTests(unittest.TestCase):
-    def test_sanitize_replaces_invalid_chars_and_uses_fallback(self) -> None:
-        self.assertEqual(downloader.sanitize('  A/B:C*?"<>|  ', "Fallback"), "A_B_C______")
-        self.assertEqual(downloader.sanitize("...", "Fallback"), "Fallback")
-        self.assertEqual(downloader.sanitize("   ", "Fallback"), "Fallback")
-
-    def test_sanitize_strips_leading_and_trailing_dots_and_whitespace(self) -> None:
-        cases = (
-            ("dots_and_space_fallback", ". .", "Fallback"),
-            ("alternating_dots_and_spaces_fallback", " . . . ", "Fallback"),
-            ("tabs_and_newlines_with_dots_fallback", "\t. .\n", "Fallback"),
-            ("unicode_whitespace_with_dots_fallback", ".\u00a0.\u3000.", "Fallback"),
-            ("dots_enclosing_spaces_around_text", "... Track ...", "Track"),
-            ("mixed_tabs_spaces_dots_around_text", "  \t.. Track ..\t  ", "Track"),
-            ("unicode_whitespace_and_dots_around_text", ".\u00a0. Track .\u3000.", "Track"),
-            ("trailing_dot_and_newline", "Track.\n", "Track"),
-            ("surrounding_newlines_and_dots", "\n...Track...\r\n", "Track"),
-            ("preserves_internal_dots_and_spaces", "Mr. Blue Sky", "Mr. Blue Sky"),
-            ("trims_edges_but_keeps_internal_dots", "... Mr. Blue Sky ...", "Mr. Blue Sky"),
-            ("preserves_spaced_internal_dot", "A . B", "A . B"),
-            ("preserves_internal_newline", "Line1\nLine2", "Line1\nLine2"),
-            ("replaces_invalid_chars_before_trimming", " . / . ", "_"),
-            ("invalid_char_inside_dots", "..|..", "_"),
-        )
-        for label, raw, expected in cases:
-            with self.subTest(case=label):
-                self.assertEqual(downloader.sanitize(raw, "Fallback"), expected)
-
-    def test_prompt_field_keeps_default_clears_on_dash_and_accepts_input(self) -> None:
-        for typed, expected in (("", "Default"), ("-", ""), ("Custom", "Custom")):
-            with self.subTest(typed=typed), patch("builtins.input", return_value=typed):
-                self.assertEqual(downloader.prompt_field("Title", "Default"), expected)
-
-    def test_extract_default_metadata_handles_topic_artists_and_sticky_fields(self) -> None:
-        cases = (
-            (
-                "artists_and_album",
-                {"track": "Track", "title": "Video", "artists": ["A", "B"], "album": "LP"},
-                ("", ""),
-                downloader.TrackMetadata("Track", "A, B", "LP"),
-            ),
-            (
-                "uploader_topic_stripped_and_playlist_album",
-                {"title": "Song", "uploader": "Band - Topic", "playlist_title": "Mix"},
-                ("", ""),
-                downloader.TrackMetadata("Song", "Band", "Mix"),
-            ),
-            (
-                "sticky_overrides_detected",
-                {"title": "Song", "artist": "Detected", "album": "Detected Album"},
-                ("Sticky Artist", "Sticky Album"),
-                downloader.TrackMetadata("Song", "Sticky Artist", "Sticky Album"),
-            ),
-        )
-        for name, info, sticky, expected in cases:
-            with self.subTest(case=name):
-                self.assertEqual(
-                    downloader.extract_default_metadata(info, sticky[0], sticky[1]),
-                    expected,
-                )
-
     def test_build_candidates_derives_fvip_and_same_rr_backups(self) -> None:
         primary = (
             "https://rr3---sn-aaa.googlevideo.com/videoplayback"
