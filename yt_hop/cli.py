@@ -9,6 +9,7 @@ from pathlib import Path
 from yt_hop import __version__
 from yt_hop.config import (
     SUPPORTED_OUTPUT_FORMATS,
+    Config,
     ConfigError,
     load_config,
     validate_overrides,
@@ -21,7 +22,8 @@ from yt_hop.deps import (
     check_dependencies,
     has_js_runtime_override,
 )
-from yt_hop.downloader import download_track, fetch_playlist_urls
+from yt_hop.downloader import download_track
+from yt_hop.extract import fetch_playlist_urls
 
 _EPILOG = """\
 configuration subcommands:
@@ -118,24 +120,88 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _validate_output_dir_path(path: Path) -> None:
     """Validate that output_dir (or its nearest existing ancestor) is an accessible directory."""
+    # Walk up to the nearest existing ancestor so invalid paths or broken symlinks fail before dependency checks.
     for candidate in (path, *path.parents):
         try:
-            st = os.stat(candidate)
+            path_stat = os.stat(candidate)
         except FileNotFoundError:
             try:
-                lst = os.lstat(candidate)
+                link_stat = os.lstat(candidate)
             except FileNotFoundError:
                 continue
-            if stat.S_ISLNK(lst.st_mode):
+            if stat.S_ISLNK(link_stat.st_mode):
                 raise OSError(
                     errno.ENOENT, "Broken symbolic link", os.fspath(candidate)
                 )
             continue
-        if not stat.S_ISDIR(st.st_mode):
+        if not stat.S_ISDIR(path_stat.st_mode):
             raise NotADirectoryError(
                 errno.ENOTDIR, "Not a directory", os.fspath(candidate)
             )
         return
+
+
+def _load_validated_config(args: argparse.Namespace) -> tuple[Config | None, int]:
+    raw_overrides = {
+        "output_dir": args.output_dir,
+        "output_format": args.output_format,
+        "audio_bitrate": args.audio_bitrate,
+        "cookies_from_browser": args.cookies_from_browser,
+    }
+    try:
+        cli_overrides = validate_overrides(raw_overrides)
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return None, 2
+
+    try:
+        config = load_config(args.config_path, overrides=cli_overrides).config
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return None, 1
+
+    output_dir_path = config.output_dir_path
+    try:
+        _validate_output_dir_path(output_dir_path)
+    except NotADirectoryError:
+        print(
+            f"Error: Output directory path is not a directory: {output_dir_path}",
+            file=sys.stderr,
+        )
+        return None, 1
+    except OSError as exc:
+        print(
+            f"Error: Cannot access output directory {output_dir_path}: {exc}",
+            file=sys.stderr,
+        )
+        return None, 1
+
+    return config, 0
+
+
+def _run_downloads(
+    urls: Sequence[str],
+    yt_dlp_cmd: Sequence[str],
+    config: Config,
+) -> int:
+    sticky_artist = ""
+    sticky_album = ""
+    succeeded = 0
+    for idx, url in enumerate(urls, 1):
+        if len(urls) > 1:
+            print(f"\n--- Track {idx}/{len(urls)} ---")
+        result = download_track(
+            url,
+            sticky_artist,
+            sticky_album,
+            yt_dlp_cmd=yt_dlp_cmd,
+            config=config,
+        )
+        sticky_artist = result.artist
+        sticky_album = result.album
+        if result.succeeded:
+            succeeded += 1
+    return 1 if urls and succeeded == 0 else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -150,42 +216,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         except SystemExit as exc:
             return exc.code if isinstance(exc.code, int) else 0
 
-        raw_overrides = {
-            "output_dir": args.output_dir,
-            "output_format": args.output_format,
-            "audio_bitrate": args.audio_bitrate,
-            "cookies_from_browser": args.cookies_from_browser,
-        }
-        try:
-            cli_overrides = validate_overrides(raw_overrides)
-        except ConfigError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 2
-
-        try:
-            loaded_config = load_config(
-                args.config_path, overrides=cli_overrides
-            )
-        except ConfigError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
-
-        config = loaded_config.config
-        output_dir_path = config.output_dir_path
-        try:
-            _validate_output_dir_path(output_dir_path)
-        except NotADirectoryError:
-            print(
-                f"Error: Output directory path is not a directory: {output_dir_path}",
-                file=sys.stderr,
-            )
-            return 1
-        except OSError as exc:
-            print(
-                f"Error: Cannot access output directory {output_dir_path}: {exc}",
-                file=sys.stderr,
-            )
-            return 1
+        config, config_exit_code = _load_validated_config(args)
+        if config is None:
+            return config_exit_code
 
         required_tools = (
             tuple(tool for tool in DOWNLOAD_TOOLS if tool != "js-runtime")
@@ -217,24 +250,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             urls = [input_url]
 
-        sticky_artist = ""
-        sticky_album = ""
-        succeeded = 0
-        for idx, url in enumerate(urls, 1):
-            if len(urls) > 1:
-                print(f"\n--- Track {idx}/{len(urls)} ---")
-            result = download_track(
-                url,
-                sticky_artist,
-                sticky_album,
-                yt_dlp_cmd=yt_dlp_cmd,
-                config=config,
-            )
-            sticky_artist = result.artist
-            sticky_album = result.album
-            if result.succeeded:
-                succeeded += 1
-        return 1 if urls and succeeded == 0 else 0
+        return _run_downloads(urls, yt_dlp_cmd, config)
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.", file=sys.stderr)
         return 130

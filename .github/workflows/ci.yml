@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, "release/*"]
+    branches: [main, develop]
   pull_request:
-    branches: [main, "release/*"]
+    branches: [main, develop]
 
 permissions:
   contents: read
@@ -15,12 +15,13 @@ concurrency:
 
 jobs:
   test:
-    name: ubuntu-latest / Python ${{ matrix.python-version }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest]
         python-version: ["3.11", "3.13"]
 
     steps:

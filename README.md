@@ -12,7 +12,7 @@ A lightweight command-line YouTube and YouTube Music audio downloader with autom
 
 - **Automatic CDN failover:** Parses `mn` and `fvip` from the stream URL to try alternate `googlevideo.com` nodes when the primary host fails to connect.
 - **Full-speed chunked downloads:** Forwards `yt-dlp`'s `http_headers` and fetches streams in configurable HTTP `Range` chunks (default: `10 MiB`), validating HTTP status, `Content-Range` spans, and total byte length across chunks so truncated or malformed responses cleanly fail over to backup CDN hosts while avoiding YouTube's single-GET DASH throttling.
-- **Fast extraction with fallback:** Queries YouTube's JS-less `visionos` client first to avoid JS challenge overhead, automatically falling back to default clients (`--js-runtimes <deno|node> --remote-components ejs:github`) for restricted or made-for-kids tracks.
+- **Fast extraction with fallback:** Queries YouTube's JS-less `visionos` client first to avoid JS challenge overhead, automatically falling back to default clients (`--js-runtimes <deno|node> --remote-components ejs:github`) for tracks unsupported by `visionos`.
 - **Upfront dependency checks:** Probes required external tools (`yt-dlp`, `curl`, `ffmpeg`, and `deno` or `node`) before making network requests and reports any missing tools clearly.
 - **Single tracks and playlists:** Accepts both individual video URLs and `/playlist` URLs (YouTube and YouTube Music), skipping unavailable tracks instead of aborting the batch.
 - **Interactive metadata tagging:** Pre-fills title, artist (stripping `" - Topic"` suffixes), and album from YouTube metadata, with `readline` line editing and sticky artist/album defaults across playlist tracks.
@@ -27,7 +27,7 @@ A lightweight command-line YouTube and YouTube Music audio downloader with autom
 - [`curl`](https://curl.se/)
 - [`ffmpeg`](https://ffmpeg.org/)
 - [`deno`](https://deno.com/) or [`node`](https://nodejs.org/) *(JavaScript runtime auto-detected for `yt-dlp`, preferring `deno` when both are installed)*
-- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) *(installed automatically as `yt-dlp[default]` when using `pipx`; required on `PATH` only if running directly from a cloned repo without `pipx`)*
+- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) *(installed automatically as `yt-dlp[default]` meeting the minimum version floor in [`pyproject.toml`](pyproject.toml) when using `pipx`; required in the active Python environment or on `PATH` only if running directly from a cloned repo without `pipx`)*
 
 ## Installation
 
@@ -41,13 +41,13 @@ pipx install git+https://github.com/Timpolik/yt-hop.git
 
 #### Upgrading
 
-Update `yt-hop` to the latest version from `main`:
+Update `yt-hop` to the latest version from `main` (automatically upgrades the managed `yt-dlp[default]` dependency whenever a release raises the minimum version floor in [`pyproject.toml`](pyproject.toml)):
 
 ```bash
 pipx upgrade yt-hop
 ```
 
-Refresh only the managed `yt-dlp` dependency inside the `pipx` environment (useful when YouTube updates extractors):
+Refresh only the managed `yt-dlp` dependency inside the `pipx` environment between `yt-hop` releases (useful when YouTube updates extractors; `yt-hop` sets no upper version cap):
 
 ```bash
 pipx runpip yt-hop install -U "yt-dlp[default]"
@@ -63,7 +63,7 @@ pipx install -e .
 
 ### Direct Execution Without `pipx`
 
-You can also run `yt-hop` directly from a cloned repository without installing it, provided `yt-dlp` is available in your active Python environment or on `PATH`:
+You can also run `yt-hop` directly from a cloned repository without installing it, provided a compatible `yt-dlp` (at or above the floor in [`pyproject.toml`](pyproject.toml)) is available in your active Python environment or on `PATH`:
 
 ```bash
 python3 -m yt_hop "https://www.youtube.com/watch?v=VIDEO_ID"
@@ -106,7 +106,7 @@ yt-hop -f mp3 -b 320k "https://www.youtube.com/watch?v=VIDEO_ID"
 yt-hop -f opus "https://www.youtube.com/watch?v=VIDEO_ID"
 yt-hop -f m4a -b 96k "https://www.youtube.com/watch?v=VIDEO_ID"
 
-# Read YouTube cookies from Firefox (e.g. age-restricted tracks or 256k YouTube Music Premium)
+# Read browser cookies for authenticated YouTube sessions
 yt-hop --cookies-from-browser firefox "https://music.youtube.com/playlist?list=PLAYLIST_ID"
 
 # Use an alternate configuration file for this run
@@ -119,6 +119,7 @@ After each track downloads, you will be prompted for **Song title**, **Artist**,
 - Press **Enter** to keep the `[default]` value.
 - Enter **`-`** to clear the field.
 - On playlists, the **Artist** and **Album** you enter carry over as defaults for the next track.
+- Derived folder and file names (`<Artist>/<Title>.<ext>`) replace invalid path characters (`\ / : * ? " < > |`) with `_`, strip leading and trailing dots and whitespace (keeping internal dots and spaces), and fall back to `Unknown Artist` / `Unknown Title` if nothing remains. Embedded audio metadata tags keep the original values you entered.
 - Press **`Ctrl+C`** (or **`Ctrl+D`**) at any time to cancel cleanly (exits with status code `130`).
 
 ## Configuration
@@ -202,13 +203,16 @@ yt-hop/
 ├── yt_hop/
 │   ├── __init__.py      # Package version metadata
 │   ├── __main__.py      # `python3 -m yt_hop` entry point
-│   ├── audio.py         # Codec matching, ffprobe/ffmpeg probing, encoding policy & ffmpeg commands
+│   ├── audio.py         # Codec matching, encoding policy/plan, ffmpeg commands & atomic writes
 │   ├── cli.py           # Main CLI parser, override/output-dir validation & track orchestration
 │   ├── config.py        # Config schema, XDG path resolution, TOML validation & atomic persistence
 │   ├── config_cli.py    # `yt-hop config` subcommand parser, routing & output formatting
 │   ├── deps.py          # Upfront dependency probing & `--`-aware yt-dlp flag helpers
-│   └── downloader.py    # Playlist expansion, yt-dlp extraction, CDN failover, chunked curl & prompts
-├── tests/               # Standard-library unittest suite covering each module
+│   ├── downloader.py    # CDN failover, chunked curl downloads & track orchestration
+│   ├── extract.py       # Playlist expansion & yt-dlp stream metadata extraction
+│   ├── metadata.py      # Default tag extraction, filename sanitization & interactive prompts
+│   └── probe.py         # Single-pass ffprobe and fallback ffmpeg -i audio probing
+├── tests/               # Standard-library unittest suite mirroring each module
 ├── config.example.toml  # Commented default configuration template
 ├── LICENSE              # PolyForm Noncommercial License 1.0.0
 └── pyproject.toml       # Package metadata and `yt-hop` console script entry point
@@ -224,6 +228,10 @@ python3 -m unittest discover -s tests -v
 ## Contributing
 
 Bug reports and feature ideas are welcome via [GitHub Issues](https://github.com/Timpolik/yt-hop/issues). External pull requests are not currently accepted, as `yt-hop` is maintained as a personal project.
+
+## Disclaimer
+
+`yt-hop` is intended strictly for personal, noncommercial, and lawful use — such as downloading content you own, have permission to download, or that is in the public domain or freely licensed. `yt-hop` does not circumvent DRM or access controls. Users are solely responsible for complying with applicable copyright laws and platform Terms of Service.
 
 ## License
 
