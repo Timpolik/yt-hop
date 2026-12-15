@@ -35,9 +35,21 @@ class MetadataTests(unittest.TestCase):
                 self.assertEqual(metadata.sanitize_path_component(raw, "Fallback"), expected)
 
     def test_prompt_field_keeps_default_clears_on_dash_and_accepts_input(self) -> None:
-        for typed, expected in (("", "Default"), ("-", ""), ("Custom", "Custom")):
-            with self.subTest(typed=typed), patch("builtins.input", return_value=typed):
-                self.assertEqual(metadata.prompt_field("Title", "Default"), expected)
+        cases = (
+            ("Default", "", "Title [Default]: ", "Default"),
+            ("Default", "-", "Title [Default]: ", ""),
+            ("Default", "Custom", "Title [Default]: ", "Custom"),
+            ("Song\x00Name", "", "Title [SongName]: ", "SongName"),
+            ("\x00", "", "Title: ", ""),
+            ("Default", "Cust\x00om", "Title [Default]: ", "Custom"),
+        )
+        for default, typed, expected_prompt, expected in cases:
+            with (
+                self.subTest(default=default, typed=typed),
+                patch("builtins.input", return_value=typed) as mock_input,
+            ):
+                self.assertEqual(metadata.prompt_field("Title", default), expected)
+                mock_input.assert_called_once_with(expected_prompt)
 
     def test_extract_default_metadata_handles_topic_artists_and_sticky_fields(self) -> None:
         cases = (
@@ -58,6 +70,25 @@ class MetadataTests(unittest.TestCase):
                 {"title": "Song", "artist": "Detected", "album": "Detected Album"},
                 ("Sticky Artist", "Sticky Album"),
                 metadata.TrackMetadata("Song", "Sticky Artist", "Sticky Album"),
+            ),
+            (
+                "strips_embedded_nul_bytes",
+                {"track": "Tr\x00ack", "artists": ["A\x001", "\x00", "B\x002"], "album": "L\x00P"},
+                ("", ""),
+                metadata.TrackMetadata("Track", "A1, B2", "LP"),
+            ),
+            (
+                "nul_only_fields_use_fallbacks",
+                {
+                    "track": "\x00",
+                    "title": "Song\x00Title",
+                    "artist": "\x00",
+                    "uploader": "Band - Topic\x00",
+                    "album": "\x00",
+                    "playlist_title": "M\x00ix",
+                },
+                ("\x00", "\x00"),
+                metadata.TrackMetadata("SongTitle", "Band", "Mix"),
             ),
         )
         for name, info, sticky, expected in cases:

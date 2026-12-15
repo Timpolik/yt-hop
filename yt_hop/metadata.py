@@ -17,16 +17,21 @@ class TrackMetadata:
     album: str
 
 
+def _strip_nul(value: str) -> str:
+    return value.replace("\x00", "")
+
+
 def sanitize_path_component(name: str, fallback: str) -> str:
-    cleaned = _INVALID_FILENAME_RE.sub("_", name.replace("\x00", ""))
+    cleaned = _INVALID_FILENAME_RE.sub("_", _strip_nul(name))
     match = _TRIMMED_FILENAME_RE.match(cleaned)
     return match.group(1) if match else fallback
 
 
 def prompt_field(label: str, default: str) -> str:
-    hint = f" [{default}]" if default else ""
-    entered = input(f"{label}{hint}: ").strip()
-    return "" if entered == "-" else (entered or default)
+    clean_default = _strip_nul(default)
+    hint = f" [{clean_default}]" if clean_default else ""
+    entered = _strip_nul(input(f"{label}{hint}: ")).strip()
+    return "" if entered == "-" else (entered or clean_default)
 
 
 def extract_default_metadata(
@@ -34,17 +39,30 @@ def extract_default_metadata(
     sticky_artist: str = "",
     sticky_album: str = "",
 ) -> TrackMetadata:
-    default_title = info.get("track") or info.get("title") or "Unknown"
-    artists = info.get("artists")
-    uploader = (info.get("uploader") or "").removesuffix(" - Topic")
-    detected_artist = (
-        ", ".join(artists) if artists else (info.get("artist") or uploader)
+    default_title = (
+        _strip_nul(info.get("track") or "")
+        or _strip_nul(info.get("title") or "")
+        or "Unknown"
     )
-    detected_album = info.get("album") or info.get("playlist_title") or ""
+    artists = [
+        clean
+        for artist in (info.get("artists") or ())
+        if artist and (clean := _strip_nul(artist))
+    ]
+    uploader = _strip_nul(info.get("uploader") or "").removesuffix(" - Topic")
+    detected_artist = (
+        ", ".join(artists)
+        if artists
+        else (_strip_nul(info.get("artist") or "") or uploader)
+    )
+    detected_album = (
+        _strip_nul(info.get("album") or "")
+        or _strip_nul(info.get("playlist_title") or "")
+    )
     return TrackMetadata(
         title=default_title,
-        artist=sticky_artist or detected_artist,
-        album=sticky_album or detected_album,
+        artist=_strip_nul(sticky_artist) or detected_artist,
+        album=_strip_nul(sticky_album) or detected_album,
     )
 
 
