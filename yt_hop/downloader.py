@@ -70,22 +70,18 @@ def build_cdn_candidates(primary_url: str) -> list[str]:
     if not host_node or host_node not in cdn_nodes:
         return candidates
 
-    backup_node = next(
+    replaced_label = next(
         (
-            node
+            candidate
             for node in cdn_nodes
-            if node != host_node and _CDN_NODE_RE.fullmatch(node)
+            if node != host_node
+            and _CDN_NODE_RE.fullmatch(node)
+            and len(candidate := f"{rr_prefix}{separator}{node}") <= _MAX_DNS_LABEL_LEN
+            and _CDN_NODE_RE.fullmatch(candidate)
         ),
         None,
     )
-    if not backup_node:
-        return candidates
-
-    replaced_label = f"{rr_prefix}{separator}{backup_node}"
-    if (
-        not _CDN_NODE_RE.fullmatch(replaced_label)
-        or len(replaced_label) > _MAX_DNS_LABEL_LEN
-    ):
+    if not replaced_label:
         return candidates
 
     alt_query = f"{parsed_url.query}&fallback_count=1"

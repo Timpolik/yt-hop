@@ -108,20 +108,26 @@ class DownloaderHelperTests(unittest.TestCase):
             "https://rr3---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=a,sn-bbb&fvip=5",
             "https://---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=sn-aaa,sn-bbb&fvip=5",
             "https://rr3---.googlevideo.com/videoplayback?expire=123&fvip=5",
+            f"https://rr3---sn-aaa.googlevideo.com/videoplayback?expire=123&mn=sn-aaa,{'a' * 60}&fvip=5",
             "https://cdn.example.com/audio?mn=cdn,other&fvip=2",
         ):
             with self.subTest(primary=primary):
                 self.assertEqual(downloader.build_cdn_candidates(primary), [primary])
 
-        # Skips malformed mn entries to pick a subsequent valid node, and preserves ISP cache suffixes
-        mixed = (
-            "https://rr3---sn-aaa.c.googlevideo.com/videoplayback"
-            "?expire=123&mn=sn-aaa,bad/node,sn-bbb&fvip=5"
-        )
-        candidates = downloader.build_cdn_candidates(mixed)
-        self.assertEqual(len(candidates), 3)
-        self.assertIn("rr5---sn-bbb.c.googlevideo.com", candidates[1])
-        self.assertIn("rr3---sn-bbb.c.googlevideo.com", candidates[2])
+        # Skips malformed or overlong mn entries to pick a subsequent valid node, and preserves ISP cache suffixes
+        for mn_param in (
+            "sn-aaa,bad/node,sn-bbb",
+            f"sn-aaa,{'a' * 60},sn-bbb",
+        ):
+            with self.subTest(mn=mn_param):
+                mixed = (
+                    "https://rr3---sn-aaa.c.googlevideo.com/videoplayback"
+                    f"?expire=123&mn={mn_param}&fvip=5"
+                )
+                candidates = downloader.build_cdn_candidates(mixed)
+                self.assertEqual(len(candidates), 3)
+                self.assertIn("rr5---sn-bbb.c.googlevideo.com", candidates[1])
+                self.assertIn("rr3---sn-bbb.c.googlevideo.com", candidates[2])
 
     def test_build_cdn_candidates_matches_exact_host_node_segment(self) -> None:
         # Suffixed ISP cache node fails over cleanly to its shorter base node regardless of mn order
