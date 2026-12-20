@@ -24,7 +24,7 @@ class MetadataTests(unittest.TestCase):
             ("preserves_internal_dots_and_spaces", "Mr. Blue Sky", "Mr. Blue Sky"),
             ("trims_edges_but_keeps_internal_dots", "... Mr. Blue Sky ...", "Mr. Blue Sky"),
             ("preserves_spaced_internal_dot", "A . B", "A . B"),
-            ("preserves_internal_newline", "Line1\nLine2", "Line1\nLine2"),
+            ("normalizes_internal_newline_to_space", "Line1\nLine2", "Line1 Line2"),
             ("replaces_invalid_chars_before_trimming", " . / . ", "_"),
             ("invalid_char_inside_dots", "..|..", "_"),
             ("strips_embedded_nul_bytes", "Song\x00Name", "SongName"),
@@ -34,6 +34,41 @@ class MetadataTests(unittest.TestCase):
             with self.subTest(case=label):
                 self.assertEqual(metadata.sanitize_path_component(raw, "Fallback"), expected)
 
+    def test_sanitize_cleans_ascii_control_chars_and_ansi_escapes(self) -> None:
+        cases = (
+            ("normalizes_crlf_to_single_space", "Line1\r\nLine2", "Line1 Line2"),
+            ("collapses_spaces_around_newline", "Line1 \n Line2", "Line1 Line2"),
+            ("normalizes_tabs_to_space", "Col1\tCol2", "Col1 Col2"),
+            ("preserves_regular_multi_spaces", "A  B", "A  B"),
+            ("strips_ansi_csi_sequences", "\x1b[31mRed Title\x1b[0m", "Red Title"),
+            ("strips_ansi_csi_and_carriage_return", "\x1b[2K\rSong", "Song"),
+            ("strips_ansi_osc_bel_sequence", "\x1b]0;Window Title\x07Song", "Song"),
+            ("strips_ansi_osc_st_sequence", "\x1b]0;Window Title\x1b\\Song", "Song"),
+            ("strips_bare_esc_without_eating_text", "Song\x1bName", "SongName"),
+            ("strips_del_and_non_ws_controls", "A\x07\x08\x1c\x1f\x7fB", "AB"),
+            ("ansi_only_uses_fallback", "\x1b[31m\x1b[0m", "Fallback"),
+            ("non_ws_controls_only_use_fallback", "\x07\x08\x7f", "Fallback"),
+            ("dots_and_control_only_use_fallback", " . \x1b . ", "Fallback"),
+            (
+                "preserves_printable_unicode_and_zwj_emoji",
+                "Ελληνικά / 日本語 👨‍👩‍👧‍👦",
+                "Ελληνικά _ 日本語 👨‍👩‍👧‍👦",
+            ),
+        )
+        for label, raw, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(metadata.sanitize_path_component(raw, "Fallback"), expected)
+
+        control_chars = [chr(code) for code in range(0x20)] + ["\x7f"]
+        for ch in control_chars:
+            with self.subTest(codepoint=f"0x{ord(ch):02x}"):
+                wrapped = metadata.sanitize_path_component(f"A{ch}B", "Fallback")
+                self.assertTrue(
+                    all(ord(c) >= 0x20 and ord(c) != 0x7F for c in wrapped),
+                    f"Control char leaked in {wrapped!r}",
+                )
+                self.assertEqual(metadata.sanitize_path_component(ch, "Fallback"), "Fallback")
+
     def test_prompt_field_keeps_default_clears_on_dash_and_accepts_input(self) -> None:
         cases = (
             ("Default", "", "Title [Default]: ", "Default"),
@@ -42,6 +77,12 @@ class MetadataTests(unittest.TestCase):
             ("Song\x00Name", "", "Title [SongName]: ", "SongName"),
             ("\x00", "", "Title: ", ""),
             ("Default", "Cust\x00om", "Title [Default]: ", "Custom"),
+            ("\x1b[31mSong\nTitle\x1b[0m", "", "Title [Song Title]: ", "Song Title"),
+            ("  \t\r\n  ", "", "Title: ", ""),
+            ("\x1b[31m   \x1b[0m", "", "Title: ", ""),
+            ("Default", "My\tSong\r\n\x1b[32mLive\x1b[0m\x7f", "Title [Default]: ", "My Song Live"),
+            ("Default", "  \t\x1b\x7f ", "Title [Default]: ", "Default"),
+            ("Default", "\x1b-\t", "Title [Default]: ", ""),
         )
         for default, typed, expected_prompt, expected in cases:
             with (
@@ -89,6 +130,40 @@ class MetadataTests(unittest.TestCase):
                 },
                 ("\x00", "\x00"),
                 metadata.TrackMetadata("SongTitle", "Band", "Mix"),
+            ),
+            (
+                "whitespace_and_control_only_fields_use_fallbacks",
+                {
+                    "track": "   \t\n",
+                    "title": "  Real\r\nTitle  ",
+                    "artists": ["  ", "\t", "\x1b[0m"],
+                    "artist": " \n ",
+                    "uploader": "  Band - Topic\r\n",
+                    "album": "\u00a0\t",
+                    "playlist_title": "  Mix\tTape ",
+                },
+                ("  \t ", "\x1b[31m \x1b[0m"),
+                metadata.TrackMetadata("Real Title", "Band", "Mix Tape"),
+            ),
+            (
+                "all_blank_titles_fallback_to_unknown_and_bare_topic_uploader_clears",
+                {
+                    "track": "   ",
+                    "title": "\x1b[31m\t\x1b[0m",
+                    "uploader": " - Topic\n",
+                },
+                ("", ""),
+                metadata.TrackMetadata("Unknown", "", ""),
+            ),
+            (
+                "cleans_ansi_controls_and_skips_blank_artist_entries",
+                {
+                    "track": "\x1b[31mMy\nTrack\x1b[0m\x7f",
+                    "artists": ["  A\n1 ", "   ", "\x1b[31m\x1b[0m", "B\t2"],
+                    "album": "LP\r\n1",
+                },
+                ("", ""),
+                metadata.TrackMetadata("My Track", "A 1, B 2", "LP 1"),
             ),
         )
         for name, info, sticky, expected in cases:
