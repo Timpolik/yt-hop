@@ -567,6 +567,27 @@ class DownloadTrackTests(unittest.TestCase):
             ("artist_fallback_and_trimmed_title", ". .", "... Track ...", "Unknown Artist", "Track.m4a"),
             ("trimmed_artist_and_title_fallback", " ... Mr. Blue Sky ... ", "\t. .\n", "Mr. Blue Sky", "Unknown Title.m4a"),
             ("nul_bytes_stripped_in_paths", "Art\x00ist", "So\x00ng", "Artist", "Song.m4a"),
+            (
+                "control_chars_and_ansi_cleaned_in_paths",
+                "\x1b[31mArt\tist\x1b[0m",
+                "So\nng\x7f",
+                "Art ist",
+                "So ng.m4a",
+            ),
+            (
+                "control_only_input_keeps_default_title_and_artist_fallback",
+                "\x1b[31m\x1b[0m",
+                "\x07\x08\x7f",
+                "Unknown Artist",
+                "Song.m4a",
+            ),
+            (
+                "dots_with_controls_use_path_fallbacks",
+                "\x1b[31m . \x1b[0m",
+                "\x07.\x08\x7f",
+                "Unknown Artist",
+                "Unknown Title.m4a",
+            ),
         )
         for label, artist, title, expected_dir, expected_file in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as out_dir:
