@@ -59,7 +59,6 @@ def extract_default_metadata(
     default_title = (
         _normalize_metadata_text(info.get("track") or "")
         or _normalize_metadata_text(info.get("title") or "")
-        or "Unknown"
     )
     artists = [
         clean

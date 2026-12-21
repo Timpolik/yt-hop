@@ -602,6 +602,65 @@ class DownloadTrackTests(unittest.TestCase):
                 self.assertEqual(os.listdir(artist_dir), [expected_file])
                 self.assertIn(f"Saved: {os.path.join(artist_dir, expected_file)}", out)
 
+    def test_download_track_undetected_title_omits_title_tag_and_uses_filename_fallback(self) -> None:
+        cases = (
+            (
+                "missing_title_accept_empty_default",
+                {"url": _STREAM_URL, "acodec": "mp4a.40.2"},
+                ("", "", ""),
+                "Unknown Artist",
+                "Unknown Title.m4a",
+                None,
+                None,
+            ),
+            (
+                "blank_title_with_detected_artist_keeps_artist_tag_only",
+                {
+                    "url": _STREAM_URL,
+                    "acodec": "mp4a.40.2",
+                    "track": "  \t ",
+                    "title": "\x1b[31m\x1b[0m",
+                    "uploader": "Band - Topic",
+                },
+                ("", "", ""),
+                "Band",
+                "Unknown Title.m4a",
+                None,
+                "Band",
+            ),
+            (
+                "missing_title_with_explicit_user_input",
+                {"url": _STREAM_URL, "acodec": "mp4a.40.2"},
+                ("Custom Song", "", ""),
+                "Unknown Artist",
+                "Custom Song.m4a",
+                "Custom Song",
+                None,
+            ),
+        )
+        for label, info, inputs, expected_dir, expected_file, expected_title_tag, expected_artist_tag in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as out_dir:
+                res, out, _, mocks = _run_download_track(
+                    info,
+                    inputs=inputs,
+                    output_dir=out_dir,
+                )
+                self.assertTrue(res.succeeded)
+                self.assertEqual(mocks["input"].call_args_list[0].args, ("Song title: ",))
+                cmd = mocks["ffmpeg"].call_args.args[0]
+                if expected_title_tag is None:
+                    self.assertFalse(any(arg.startswith("title=") for arg in cmd))
+                else:
+                    self.assertIn(f"title={expected_title_tag}", cmd)
+                if expected_artist_tag is None:
+                    self.assertFalse(any(arg.startswith("artist=") for arg in cmd))
+                else:
+                    self.assertIn(f"artist={expected_artist_tag}", cmd)
+                self.assertEqual(os.listdir(out_dir), [expected_dir])
+                artist_dir = os.path.join(out_dir, expected_dir)
+                self.assertEqual(os.listdir(artist_dir), [expected_file])
+                self.assertIn(f"Saved: {os.path.join(artist_dir, expected_file)}", out)
+
 
 if __name__ == "__main__":
     unittest.main()

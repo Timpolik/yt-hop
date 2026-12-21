@@ -74,6 +74,8 @@ class MetadataTests(unittest.TestCase):
             ("Default", "", "Title [Default]: ", "Default"),
             ("Default", "-", "Title [Default]: ", ""),
             ("Default", "Custom", "Title [Default]: ", "Custom"),
+            ("", "", "Title: ", ""),
+            ("", "Custom", "Title: ", "Custom"),
             ("Song\x00Name", "", "Title [SongName]: ", "SongName"),
             ("\x00", "", "Title: ", ""),
             ("Default", "Cust\x00om", "Title [Default]: ", "Custom"),
@@ -146,14 +148,20 @@ class MetadataTests(unittest.TestCase):
                 metadata.TrackMetadata("Real Title", "Band", "Mix Tape"),
             ),
             (
-                "all_blank_titles_fallback_to_unknown_and_bare_topic_uploader_clears",
+                "missing_metadata_defaults_to_empty",
+                {},
+                ("", ""),
+                metadata.TrackMetadata("", "", ""),
+            ),
+            (
+                "all_blank_titles_default_to_empty_and_bare_topic_uploader_clears",
                 {
                     "track": "   ",
                     "title": "\x1b[31m\t\x1b[0m",
                     "uploader": " - Topic\n",
                 },
                 ("", ""),
-                metadata.TrackMetadata("Unknown", "", ""),
+                metadata.TrackMetadata("", "", ""),
             ),
             (
                 "cleans_ansi_controls_and_skips_blank_artist_entries",
