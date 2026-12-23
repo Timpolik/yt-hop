@@ -25,10 +25,11 @@ from yt_hop.config import (
 from yt_hop.deps import iter_cli_flag_values
 from yt_hop.extract import fetch_track_info
 from yt_hop.metadata import (
+    MAX_PATH_COMPONENT_BYTES,
     TrackMetadata,
     extract_default_metadata,
     prompt_track_metadata,
-    sanitize_path_component,
+    resolve_path_component,
 )
 
 _CDN_RR_PREFIX_RE = re.compile(r"^rr\d+---")
@@ -244,8 +245,15 @@ def _package_track_audio(
     decision: EncodingDecision,
     output_format: str,
 ) -> str | None:
-    folder_artist = sanitize_path_component(metadata.artist, "Unknown Artist")
-    file_title = sanitize_path_component(metadata.title, "Unknown Title")
+    ext = f".{output_format}"
+    folder_artist, artist_truncated = resolve_path_component(
+        metadata.artist, "Unknown Artist"
+    )
+    file_title, title_truncated = resolve_path_component(
+        metadata.title,
+        "Unknown Title",
+        max_bytes=MAX_PATH_COMPONENT_BYTES - len(ext.encode("utf-8")),
+    )
     target_dir = os.path.join(base_dir, folder_artist)
     target_existed = os.path.lexists(target_dir)
     try:
@@ -256,7 +264,7 @@ def _package_track_audio(
             file=sys.stderr,
         )
         return None
-    out_file = os.path.join(target_dir, f"{file_title}.{output_format}")
+    out_file = os.path.join(target_dir, f"{file_title}{ext}")
 
     try:
         try:
@@ -288,6 +296,22 @@ def _package_track_audio(
             file=sys.stderr,
         )
         return None
+
+    truncated_parts = [
+        label
+        for label, was_truncated in (
+            ("artist folder name", artist_truncated),
+            ("filename", title_truncated),
+        )
+        if was_truncated
+    ]
+    if truncated_parts:
+        noun = "values" if len(truncated_parts) > 1 else "value"
+        print(
+            f"Note: Truncated {' and '.join(truncated_parts)} to fit the "
+            f"{MAX_PATH_COMPONENT_BYTES}-byte filesystem limit "
+            f"(embedded tags keep full {noun})."
+        )
     return out_file
 
 

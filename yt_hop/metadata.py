@@ -5,9 +5,13 @@ from typing import Any
 
 _ = readline  # mark side-effect import as used
 
+MAX_PATH_COMPONENT_BYTES = 255
+# Back up to a whitespace word boundary only when it keeps at least 75% of the byte budget.
+_WORD_BOUNDARY_MIN_RATIO = 0.75
 _INVALID_FILENAME_RE = re.compile(r'[\\/:*?"<>|]')
 # Possessive *+ trims leading dots/whitespace in linear time without backtracking.
 _TRIMMED_FILENAME_RE = re.compile(r"\A[\s.]*+(.*[^\s.])", re.DOTALL)
+_TRAILING_TRUNCATION_CHARS_RE = re.compile(r"[\s.,\u200d]+\Z")
 # Strip complete ANSI CSI and OSC escape sequences in linear time before control-char cleanup.
 _ANSI_ESCAPE_RE = re.compile(
     r"\x1b(?:\[[0-?]*+[ -/]*+[@-~]|\][^\x07\x1b]*+(?:\x07|\x1b\\))"
@@ -38,10 +42,59 @@ def _normalize_metadata_text(value: str) -> str:
     return _clean_control_chars(value).strip()
 
 
-def sanitize_path_component(name: str, fallback: str) -> str:
+def _retrim_truncated(value: str) -> str:
+    cleaned = _TRAILING_TRUNCATION_CHARS_RE.sub("", value)
+    match = _TRIMMED_FILENAME_RE.match(cleaned)
+    return match.group(1) if match else ""
+
+
+def _truncate_utf8(value: str, max_bytes: int) -> str:
+    if max_bytes <= 0:
+        return ""
+    encoded = value.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return value
+    candidate = encoded[:max_bytes].decode("utf-8", errors="ignore")
+    if not candidate:
+        return ""
+    next_char = value[len(candidate)]
+    if not candidate[-1].isspace() and not next_char.isspace():
+        min_bytes = int(max_bytes * _WORD_BOUNDARY_MIN_RATIO)
+        last_ws = max(
+            (idx for idx, ch in enumerate(candidate) if ch.isspace()),
+            default=-1,
+        )
+        if last_ws > 0:
+            word_prefix = _retrim_truncated(candidate[:last_ws])
+            if len(word_prefix.encode("utf-8")) >= min_bytes:
+                return word_prefix
+    return _retrim_truncated(candidate)
+
+
+def resolve_path_component(
+    name: str,
+    fallback: str,
+    *,
+    max_bytes: int = MAX_PATH_COMPONENT_BYTES,
+) -> tuple[str, bool]:
     cleaned = _INVALID_FILENAME_RE.sub("_", _clean_control_chars(name))
     match = _TRIMMED_FILENAME_RE.match(cleaned)
-    return match.group(1) if match else fallback
+    if not match:
+        return fallback, False
+    trimmed = match.group(1)
+    if len(trimmed.encode("utf-8")) <= max_bytes:
+        return trimmed, False
+    truncated = _truncate_utf8(trimmed, max_bytes)
+    return (truncated or fallback), True
+
+
+def sanitize_path_component(
+    name: str,
+    fallback: str,
+    *,
+    max_bytes: int = MAX_PATH_COMPONENT_BYTES,
+) -> str:
+    return resolve_path_component(name, fallback, max_bytes=max_bytes)[0]
 
 
 def prompt_field(label: str, default: str) -> str:
