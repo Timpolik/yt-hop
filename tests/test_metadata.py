@@ -87,6 +87,27 @@ class MetadataTests(unittest.TestCase):
                 True,
             ),
             (
+                "keeps_complete_item_ending_right_before_comma_separator",
+                long_artists,
+                251,
+                expected_artists,
+                True,
+            ),
+            (
+                "still_backs_up_on_internal_comma_number",
+                f"{'Word ' * 49}1,000,000",
+                246,
+                f"{'Word ' * 48}Word",
+                True,
+            ),
+            (
+                "still_backs_up_before_single_dot_abbreviation",
+                f"{'Word ' * 49}feat. Artist",
+                249,
+                f"{'Word ' * 48}Word",
+                True,
+            ),
+            (
                 "falls_back_to_utf8_cut_when_word_boundary_below_threshold",
                 f"Intro {'あ' * 90}",
                 metadata.MAX_PATH_COMPONENT_BYTES,

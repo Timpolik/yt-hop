@@ -12,6 +12,7 @@ _INVALID_FILENAME_RE = re.compile(r'[\\/:*?"<>|]')
 # Possessive *+ trims leading dots/whitespace in linear time without backtracking.
 _TRIMMED_FILENAME_RE = re.compile(r"\A[\s.]*+(.*[^\s.])", re.DOTALL)
 _TRAILING_TRUNCATION_CHARS_RE = re.compile(r"[\s.,\u200d]+\Z")
+_TRAILING_COMMA_BOUNDARY_RE = re.compile(r",+(?:\s|\Z)")
 # Strip complete ANSI CSI and OSC escape sequences in linear time before control-char cleanup.
 _ANSI_ESCAPE_RE = re.compile(
     r"\x1b(?:\[[0-?]*+[ -/]*+[@-~]|\][^\x07\x1b]*+(?:\x07|\x1b\\))"
@@ -57,8 +58,12 @@ def _truncate_utf8(value: str, max_bytes: int) -> str:
     candidate = encoded[:max_bytes].decode("utf-8", errors="ignore")
     if not candidate:
         return ""
-    next_char = value[len(candidate)]
-    if not candidate[-1].isspace() and not next_char.isspace():
+    remaining = value[len(candidate) :]
+    if (
+        not candidate[-1].isspace()
+        and not remaining[0].isspace()
+        and not _TRAILING_COMMA_BOUNDARY_RE.match(remaining)
+    ):
         min_bytes = int(max_bytes * _WORD_BOUNDARY_MIN_RATIO)
         last_ws = max(
             (idx for idx, ch in enumerate(candidate) if ch.isspace()),
