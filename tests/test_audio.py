@@ -117,6 +117,51 @@ class AudioCodecAndEncodingTests(unittest.TestCase):
         self.assertEqual(_flag_val(opus_enc, "-b:a"), "160k")
         self.assertNotIn("+faststart", opus_enc)
 
+    def test_build_ffmpeg_cmd_strips_source_metadata_before_user_tags(self) -> None:
+        format_cases = (
+            ("m4a_copy", "m4a", True, None),
+            ("m4a_transcode", "m4a", False, "128k"),
+            ("mp3_transcode", "mp3", False, "192k"),
+            ("opus_copy", "opus", True, None),
+            ("opus_transcode", "opus", False, "160k"),
+        )
+        tag_cases = (
+            ("all_tags", ("Song", "Artist", "Album"), ["title=Song", "artist=Artist", "album=Album"]),
+            ("cleared_artist", ("Song", "", "Album"), ["title=Song", "album=Album"]),
+            ("all_cleared", ("", "", ""), []),
+            ("nul_only_cleared", ("\x00", "", "\x00"), []),
+        )
+        for fmt_name, output_format, copy_stream, bitrate in format_cases:
+            for tag_name, (title, artist, album), expected_tags in tag_cases:
+                with self.subTest(format=fmt_name, tags=tag_name):
+                    cmd = audio.build_ffmpeg_cmd(
+                        "/tmp/in",
+                        f"/tmp/out.{output_format}",
+                        copy_stream=copy_stream,
+                        title=title,
+                        artist=artist,
+                        album=album,
+                        output_format=output_format,
+                        bitrate=bitrate,
+                    )
+                    input_idx = cmd.index("-i")
+                    strip_indices = []
+                    for flag in ("-map_metadata", "-map_metadata:s", "-map_chapters"):
+                        flag_idx = cmd.index(flag)
+                        self.assertEqual(cmd[flag_idx + 1], "-1")
+                        self.assertGreater(flag_idx, input_idx)
+                        strip_indices.append(flag_idx)
+                    last_strip_idx = max(strip_indices)
+                    actual_tags = [
+                        cmd[idx + 1]
+                        for idx, token in enumerate(cmd)
+                        if token == "-metadata"
+                    ]
+                    self.assertEqual(actual_tags, expected_tags)
+                    for idx, token in enumerate(cmd):
+                        if token == "-metadata":
+                            self.assertGreater(idx, last_strip_idx)
+
     def test_build_ffmpeg_cmd_guards_relative_paths_with_leading_dash_or_colon(self) -> None:
         path_cases = (
             ("-in:raw", "-music/Artist/Song.m4a", os.path.join(".", "-in:raw"), os.path.join(".", "-music/Artist/Song.m4a")),

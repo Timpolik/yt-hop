@@ -278,6 +278,8 @@ def build_ffmpeg_cmd(
     if output_format == "m4a":
         # Move the MP4 moov atom to the front for immediate playback.
         cmd += ["-movflags", "+faststart"]
+    # Strip inherited source container/stream metadata and chapters before applying user tags.
+    cmd += ["-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1"]
     for key, val in (("title", title), ("artist", artist), ("album", album)):
         clean_val = val.replace("\x00", "")
         if clean_val:
