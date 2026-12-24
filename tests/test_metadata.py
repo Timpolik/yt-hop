@@ -69,6 +69,105 @@ class MetadataTests(unittest.TestCase):
                 )
                 self.assertEqual(metadata.sanitize_path_component(ch, "Fallback"), "Fallback")
 
+    def test_sanitize_caps_utf8_byte_length_and_retrims_boundaries(self) -> None:
+        long_artists = ", ".join(f"Artist {idx:02d}" for idx in range(30))
+        expected_artists = ", ".join(f"Artist {idx:02d}" for idx in range(23))
+        cases = (
+            ("exact_255_ascii_untouched", "a" * 255, metadata.MAX_PATH_COMPONENT_BYTES, "a" * 255, False),
+            ("overlong_ascii_truncated", "a" * 280, metadata.MAX_PATH_COMPONENT_BYTES, "a" * 255, True),
+            ("cjk_3byte_default_cap", "あ" * 90, metadata.MAX_PATH_COMPONENT_BYTES, "あ" * 85, True),
+            ("cjk_3byte_non_divisible_cap", "あ" * 90, 250, "あ" * 83, True),
+            ("emoji_4byte_default_cap", "🎵" * 65, metadata.MAX_PATH_COMPONENT_BYTES, "🎵" * 63, True),
+            ("greek_2byte_non_divisible_cap", "α" * 130, metadata.MAX_PATH_COMPONENT_BYTES, "α" * 127, True),
+            (
+                "prefers_nearby_word_boundary_and_trims_dangling_comma",
+                long_artists,
+                metadata.MAX_PATH_COMPONENT_BYTES,
+                expected_artists,
+                True,
+            ),
+            (
+                "keeps_complete_item_ending_right_before_comma_separator",
+                long_artists,
+                251,
+                expected_artists,
+                True,
+            ),
+            (
+                "still_backs_up_on_internal_comma_number",
+                f"{'Word ' * 49}1,000,000",
+                246,
+                f"{'Word ' * 48}Word",
+                True,
+            ),
+            (
+                "still_backs_up_before_single_dot_abbreviation",
+                f"{'Word ' * 49}feat. Artist",
+                249,
+                f"{'Word ' * 48}Word",
+                True,
+            ),
+            (
+                "falls_back_to_utf8_cut_when_word_boundary_below_threshold",
+                f"Intro {'あ' * 90}",
+                metadata.MAX_PATH_COMPONENT_BYTES,
+                f"Intro {'あ' * 83}",
+                True,
+            ),
+            (
+                "strips_dangling_zwj_on_truncation",
+                f"{'👨‍👩‍👧‍👦' * 10}👨\u200d👩",
+                257,
+                f"{'👨‍👩‍👧‍👦' * 10}👨",
+                True,
+            ),
+            (
+                "trims_edges_and_ansi_before_capping",
+                f"\x1b[31m ... {'a' * 255} ... \x1b[0m",
+                metadata.MAX_PATH_COMPONENT_BYTES,
+                "a" * 255,
+                False,
+            ),
+            (
+                "retrims_newly_exposed_trailing_dots_and_spaces",
+                f"{'a' * 245} . . . {'b' * 20}",
+                250,
+                "a" * 245,
+                True,
+            ),
+            (
+                "retrims_dots_and_space_exposed_after_dropped_multibyte_char",
+                f"{'a' * 240}. {'🎵' * 5}",
+                244,
+                "a" * 240,
+                True,
+            ),
+            (
+                "retrims_newly_exposed_unicode_whitespace_and_dots",
+                f"{'あ' * 80}\u3000.{'い' * 10}",
+                244,
+                "あ" * 80,
+                True,
+            ),
+            ("falls_back_when_first_multibyte_char_exceeds_cap", "🎵" * 3, 2, "Fallback", True),
+            ("falls_back_when_max_bytes_non_positive", "Song", 0, "Fallback", True),
+            ("empty_input_uses_fallback_without_truncation_flag", " ... ", 255, "Fallback", False),
+        )
+        for label, raw, max_bytes, expected, expected_truncated in cases:
+            with self.subTest(case=label):
+                result, truncated = metadata.resolve_path_component(
+                    raw, "Fallback", max_bytes=max_bytes
+                )
+                self.assertEqual(result, expected)
+                self.assertEqual(truncated, expected_truncated)
+                self.assertEqual(
+                    metadata.sanitize_path_component(raw, "Fallback", max_bytes=max_bytes),
+                    expected,
+                )
+                if expected != "Fallback":
+                    self.assertLessEqual(len(result.encode("utf-8")), max_bytes)
+                    self.assertEqual(result, result.strip().strip("."))
+
     def test_prompt_field_keeps_default_clears_on_dash_and_accepts_input(self) -> None:
         cases = (
             ("Default", "", "Title [Default]: ", "Default"),

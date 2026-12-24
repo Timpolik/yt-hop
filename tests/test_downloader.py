@@ -661,6 +661,73 @@ class DownloadTrackTests(unittest.TestCase):
                 self.assertEqual(os.listdir(artist_dir), [expected_file])
                 self.assertIn(f"Saved: {os.path.join(artist_dir, expected_file)}", out)
 
+    def test_download_track_caps_overlong_non_ascii_paths_and_preserves_full_tags(self) -> None:
+        long_artists = ", ".join(f"Artist {idx:02d}" for idx in range(30))
+        expected_artists_dir = ", ".join(f"Artist {idx:02d}" for idx in range(23))
+        cjk_title = "あ" * 90
+        emoji_artist = "🎵" * 65
+        emoji_dotted_title = f"{'🎵' * 61} ... {'🎵' * 10}"
+        ascii_255_artist = "a" * 255
+        ascii_255_title = "b" * 255
+        cases = (
+            (
+                "overlong_multi_artist_and_cjk_title_m4a",
+                "m4a",
+                long_artists,
+                cjk_title,
+                expected_artists_dir,
+                f"{'あ' * 83}.m4a",
+                "Note: Truncated artist folder name and filename to fit the 255-byte filesystem limit (embedded tags keep full values).",
+            ),
+            (
+                "emoji_artist_and_dotted_boundary_title_opus",
+                "opus",
+                emoji_artist,
+                emoji_dotted_title,
+                "🎵" * 63,
+                f"{'🎵' * 61}.opus",
+                "Note: Truncated artist folder name and filename to fit the 255-byte filesystem limit (embedded tags keep full values).",
+            ),
+            (
+                "exact_255_ascii_reserves_extension_bytes_mp3",
+                "mp3",
+                ascii_255_artist,
+                ascii_255_title,
+                ascii_255_artist,
+                f"{'b' * 251}.mp3",
+                "Note: Truncated filename to fit the 255-byte filesystem limit (embedded tags keep full value).",
+            ),
+            (
+                "only_artist_truncated_notifies_artist_only",
+                "m4a",
+                long_artists,
+                "Short Song",
+                expected_artists_dir,
+                "Short Song.m4a",
+                "Note: Truncated artist folder name to fit the 255-byte filesystem limit (embedded tags keep full value).",
+            ),
+        )
+        for label, output_format, artist, title, expected_dir, expected_file, expected_notice in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as out_dir:
+                res, out, _, mocks = _run_download_track(
+                    _track_info(),
+                    inputs=(title, artist, "Full Album"),
+                    config_kwargs={"output_format": output_format},
+                    output_dir=out_dir,
+                )
+                self.assertTrue(res.succeeded)
+                self.assertEqual(res.artist, artist)
+                self.assertEqual(os.listdir(out_dir), [expected_dir])
+                self.assertLessEqual(len(expected_dir.encode("utf-8")), 255)
+                artist_dir = os.path.join(out_dir, expected_dir)
+                self.assertEqual(os.listdir(artist_dir), [expected_file])
+                self.assertLessEqual(len(expected_file.encode("utf-8")), 255)
+                cmd = mocks["ffmpeg"].call_args.args[0]
+                self.assertIn(f"title={title}", cmd)
+                self.assertIn(f"artist={artist}", cmd)
+                self.assertIn(expected_notice, out)
+                self.assertIn(f"Saved: {os.path.join(artist_dir, expected_file)}", out)
+
 
 if __name__ == "__main__":
     unittest.main()
