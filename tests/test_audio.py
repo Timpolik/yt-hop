@@ -144,9 +144,14 @@ class AudioCodecAndEncodingTests(unittest.TestCase):
                         output_format=output_format,
                         bitrate=bitrate,
                     )
-                    map_idx = cmd.index("-map_metadata")
-                    self.assertEqual(cmd[map_idx + 1], "-1")
-                    self.assertGreater(map_idx, cmd.index("-i"))
+                    input_idx = cmd.index("-i")
+                    strip_indices = []
+                    for flag in ("-map_metadata", "-map_metadata:s", "-map_chapters"):
+                        flag_idx = cmd.index(flag)
+                        self.assertEqual(cmd[flag_idx + 1], "-1")
+                        self.assertGreater(flag_idx, input_idx)
+                        strip_indices.append(flag_idx)
+                    last_strip_idx = max(strip_indices)
                     actual_tags = [
                         cmd[idx + 1]
                         for idx, token in enumerate(cmd)
@@ -155,7 +160,7 @@ class AudioCodecAndEncodingTests(unittest.TestCase):
                     self.assertEqual(actual_tags, expected_tags)
                     for idx, token in enumerate(cmd):
                         if token == "-metadata":
-                            self.assertGreater(idx, map_idx)
+                            self.assertGreater(idx, last_strip_idx)
 
     def test_build_ffmpeg_cmd_guards_relative_paths_with_leading_dash_or_colon(self) -> None:
         path_cases = (
