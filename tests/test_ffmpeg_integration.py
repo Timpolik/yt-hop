@@ -159,9 +159,9 @@ class RealFfmpegIntegrationTests(unittest.TestCase):
             "-ac", "1", "-c:a", "aac", "-b:a", "96k",
             "-metadata", "title=Official Video: Audio: stereo 999 kb/s",
         ])
-        cls._src_51side = synth("src_51side.m4a", [
+        cls._src_51side = synth("src_51side.mp4", [
             "-f", "lavfi", "-i", "anullsrc=channel_layout=5.1(side):sample_rate=48000",
-            "-t", "0.5", "-c:a", "aac", "-b:a", "256k",
+            "-t", "0.5", "-c:a", "ac3", "-b:a", "256k",
         ])
         cls._src_mux_mp4 = synth("src_mux.mp4", [
             "-f", "lavfi", "-i", "testsrc=size=128x128:rate=15:duration=1",
@@ -203,8 +203,13 @@ class RealFfmpegIntegrationTests(unittest.TestCase):
         for key in forbidden_tags:
             self.assertNotIn(key, all_keys)
 
-    def _probe_both(self, path: str) -> tuple[probe.AudioProbeResult, probe.AudioProbeResult]:
-        ffprobe_res = probe.probe_audio_stream(path, need_bitrate=True, need_channels=True)
+    def _probe_both(
+        self, path: str, *, allow_fallback: bool = False
+    ) -> tuple[probe.AudioProbeResult, probe.AudioProbeResult]:
+        with patch("yt_hop.probe._run_ffmpeg_stderr", wraps=probe._run_ffmpeg_stderr) as fallback_spy:
+            ffprobe_res = probe.probe_audio_stream(path, need_bitrate=True, need_channels=True)
+        if not allow_fallback:
+            fallback_spy.assert_not_called()
         with patch("yt_hop.probe.shutil.which", return_value=None):
             ffmpeg_res = probe.probe_audio_stream(path, need_bitrate=True, need_channels=True)
         return ffprobe_res, ffmpeg_res
@@ -287,6 +292,7 @@ class RealFfmpegIntegrationTests(unittest.TestCase):
             )
 
     def test_opus_surround_normalization_and_muxed_video_stripping(self) -> None:
+        self.assertEqual(_ffprobe_inspect(self._src_51side)["streams"][0]["channel_layout"], "5.1(side)")
         with tempfile.TemporaryDirectory() as out_dir:
             opus_info = self._package(
                 self._src_51side, os.path.join(out_dir, "surround.opus"),
@@ -374,7 +380,9 @@ class RealFfmpegIntegrationTests(unittest.TestCase):
         self.assertAlmostEqual(ffprobe_res.bitrate_kbps, expected_audio_kbps, places=2)
         self.assertLessEqual(abs(ffmpeg_res.bitrate_kbps - expected_audio_kbps), 2.0)
 
-        for backend, result in zip(("ffprobe", "ffmpeg"), self._probe_both(self._src_mux_mkv), strict=True):
+        for backend, result in zip(
+            ("ffprobe", "ffmpeg"), self._probe_both(self._src_mux_mkv, allow_fallback=True), strict=True
+        ):
             with self.subTest(case="mux_mkv_no_audio_bitrate", backend=backend):
                 self.assertEqual(result.channels, 2)
                 self.assertIsNone(result.bitrate_kbps)
