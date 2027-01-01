@@ -35,10 +35,22 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | awk 'NR==1 { print }'
+          ffprobe -version | awk 'NR==1 { print }'
+
       - name: Syntax check
         run: python -m py_compile yt_hop/*.py tests/*.py
 
-      - name: Run unit tests
+      - name: Run tests
+        env:
+          YT_HOP_REQUIRE_FFMPEG_TESTS: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: python -m unittest discover -s tests -v
 
       - name: Verify package installation and CLI entrypoint
