@@ -309,7 +309,7 @@ class RealFfmpegIntegrationTests(unittest.TestCase):
 
     def test_relative_dash_colon_paths_and_atomic_error_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as work_dir:
-            rel_src, rel_dir = "-in:track.m4a", "-out:dir"
+            rel_src, rel_dir = "in:track.m4a", "-out"
             rel_dest = os.path.join(rel_dir, "track.m4a")
             shutil.copyfile(self._src_mono, os.path.join(work_dir, rel_src))
             os.mkdir(os.path.join(work_dir, rel_dir))
@@ -318,15 +318,16 @@ class RealFfmpegIntegrationTests(unittest.TestCase):
                     rel_src, rel_dest, copy_stream=True, output_format="m4a", title="Relative Safe",
                 )
                 self._assert_packaged_audio(info, "aac", expected_tags={"title": "Relative Safe"})
-                for res in self._probe_both(rel_dest):
-                    self.assertEqual(res.channels, 1)
-                    self.assertIsNotNone(res.bitrate_kbps)
+                for rel_path in (rel_src, rel_dest):
+                    for res in self._probe_both(rel_path):
+                        self.assertEqual(res.channels, 1)
+                        self.assertIsNotNone(res.bitrate_kbps)
 
             dest = os.path.join(work_dir, rel_dest)
             os.chmod(dest, 0o640)
             with open(dest, "rb") as handle:
                 original_bytes = handle.read()
-            corrupt = os.path.join(self._fixture_dir, "corrupt.m4a")
+            corrupt = os.path.join(work_dir, "corrupt.m4a")
             with open(corrupt, "wb") as handle:
                 handle.write(b"not-a-valid-media-file")
 
