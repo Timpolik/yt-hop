@@ -119,10 +119,13 @@ class FfmpegIntegrationGateTests(unittest.TestCase):
                 self.subTest(env_val=env_val),
                 patch.object(shutil, "which", side_effect=lambda name: None if name == "ffprobe" else "/usr/bin/ffmpeg"),
                 patch.dict(os.environ, {_REQUIRE_ENV_VAR: env_val}, clear=False),
-                self.assertRaises(AssertionError) as ctx,
             ):
-                _require_or_skip_ffmpeg()
-            self.assertIn("ffprobe", str(ctx.exception))
+                try:
+                    with self.assertRaises(AssertionError) as ctx:
+                        _require_or_skip_ffmpeg()
+                except unittest.SkipTest as exc:
+                    self.fail(f"Expected AssertionError, got SkipTest: {exc}")
+                self.assertIn("ffprobe", str(ctx.exception))
 
 
 class RealFfmpegIntegrationTests(unittest.TestCase):
